@@ -29,7 +29,13 @@ val hasReleaseSigning = listOf(releaseStoreFile, releaseStorePassword, releaseKe
 
 android {
     namespace = "com.watchwhatwhere.app"
-    compileSdk = 37
+    // Compose 1.13 needs the Android 17 QPR1 SDK (API 37.1). Compiling against it doesn't change
+    // how the app behaves; targetSdk does.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     signingConfigs {
         // Shared debug key (app/debug.keystore, standard debug passwords): every debug build,
