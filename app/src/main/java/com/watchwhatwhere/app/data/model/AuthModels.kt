@@ -28,6 +28,8 @@ sealed class SignInResult {
 @Serializable
 data class UserInfo(
     val name: String,
+    /** The site's account id (myinfo.id). Null for a user remembered by an older app version. */
+    val id: String? = null,
     val email: String? = null,
     /** Absolute URL (custom profile images come from the server as site-relative paths). */
     val picture: String? = null,

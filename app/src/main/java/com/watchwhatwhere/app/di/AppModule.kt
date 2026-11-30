@@ -21,6 +21,10 @@ annotation class ApplicationScope
 /**
  * Something that holds per-account data and must forget it when the user signs out (so the
  * next account on the device never sees it). Contribute with @Binds @IntoSet.
+ *
+ * AuthRepository runs the hooks while it holds its session lock (on Sign out, and when a session
+ * check finds the session ended), so [onSignedOut] must never call back into it (checkSession,
+ * logout or a sign-in): that would wait on the lock forever.
  */
 interface SignOutHook {
     suspend fun onSignedOut()

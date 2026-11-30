@@ -97,6 +97,11 @@ sealed class Screen(val route: String) {
         fun createRoute(artistId: Long) = "artist/$artistId"
     }
     object Login : Screen("login")
+    /**
+     * Sign in asked for by a screen (a title page's "Sign in to report"): opened on top of it,
+     * not as the Sign in tab, and back to that screen once signed in.
+     */
+    object LoginAndReturn : Screen("login/return")
     object Lists : Screen("lists")
     object Account : Screen("account")
     /** The company name is optional (some links have none): a query argument. */
@@ -241,14 +246,17 @@ fun AppNavigation(
         return
     }
 
-    // Signed in while on the sign-in screen: go to the account tab's place in the bar.
+    // Signed in while on the sign-in screen: go to the account tab's place in the bar, or back
+    // to the screen that asked for the sign-in.
     LaunchedEffect(authState, currentDestination?.route) {
-        if (authState is AuthState.Authenticated && currentDestination?.route == Screen.Login.route) {
-            navController.navigate(Screen.Home.route) {
+        if (authState !is AuthState.Authenticated) return@LaunchedEffect
+        when (currentDestination?.route) {
+            Screen.Login.route -> navController.navigate(Screen.Home.route) {
                 popUpTo(Screen.Login.route) { inclusive = true }
                 // Home is under Sign in: back to it, not a second Home on top.
                 launchSingleTop = true
             }
+            Screen.LoginAndReturn.route -> navController.popBackStack()
         }
     }
 
@@ -377,6 +385,10 @@ private fun AppNavHost(
             LoginScreen()
         }
 
+        composable(Screen.LoginAndReturn.route) {
+            LoginScreen()
+        }
+
         composable(Screen.Providers.route) {
             ProvidersScreen(onTitleClick = { navController.navigateToTitle(it) })
         }
@@ -439,7 +451,10 @@ private fun AppNavHost(
                 onProdCompanyClick = { companyId, companyName ->
                     navController.navigate(Screen.ProdCompany.createRoute(companyId, companyName))
                 },
-                onBackClick = { navController.popBackStack() }
+                onBackClick = { navController.popBackStack() },
+                onSignInClick = {
+                    navController.navigate(Screen.LoginAndReturn.route) { launchSingleTop = true }
+                }
             )
         }
 

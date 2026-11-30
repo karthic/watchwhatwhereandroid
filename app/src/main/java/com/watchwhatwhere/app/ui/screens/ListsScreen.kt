@@ -91,12 +91,12 @@ import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.ProfileTitleItem
 import com.watchwhatwhere.app.data.model.ReviewItem
 import com.watchwhatwhere.app.data.model.UserList
-import com.watchwhatwhere.app.data.model.UserInfo
 import com.watchwhatwhere.app.data.model.UserListItem
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.PagingState
 import com.watchwhatwhere.app.data.repository.ProfileRepository
+import com.watchwhatwhere.app.data.repository.accountKey
 import com.watchwhatwhere.app.data.repository.userMessage
 import com.watchwhatwhere.app.ui.components.EmptyState
 import com.watchwhatwhere.app.ui.components.ErrorScreen
@@ -230,8 +230,9 @@ class ListsViewModel @Inject constructor(
     init {
         viewModelScope.launch { profileRepository.refreshDefaultShareList() }
 
-        // The lists belong to the signed-in account: follow it. The screen is only shown signed
-        // in, so the first known account is the one the lists were (or will be) loaded for.
+        // The lists belong to the signed-in account (the same key navigation follows): follow it.
+        // The screen is only shown signed in, so the first known account is the one the lists
+        // were (or will be) loaded for.
         viewModelScope.launch {
             authRepository.authState
                 .filter { it !is AuthState.Unknown }
@@ -252,10 +253,6 @@ class ListsViewModel @Inject constructor(
             }
         }
     }
-
-    /** Who is signed in (the site gives the app no account id; these together tell accounts apart). */
-    private fun accountKey(user: UserInfo): String =
-        listOf(user.provider.orEmpty(), user.email.orEmpty(), user.name).joinToString("\n")
 
     /** Signed out, or another account signed in: drop everything of the previous one. */
     private fun onAccountChanged(signedIn: Boolean) {

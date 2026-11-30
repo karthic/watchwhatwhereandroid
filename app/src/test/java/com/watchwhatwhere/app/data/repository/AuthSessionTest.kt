@@ -54,4 +54,16 @@ class AuthSessionTest {
         // A name that looks like an email is not mixed up with that email's account.
         assertNotEquals(accountKey(alice), accountKey(UserInfo(name = "alice@example.com")))
     }
+
+    @Test
+    fun theSitesAccountIdWinsWhenThereIsOne() {
+        val carol = UserInfo(name = "Carol", id = "42", provider = "discord")
+        // Renamed on the site: still the same account.
+        assertEquals(accountKey(carol), accountKey(carol.copy(name = "Carol D.")))
+        assertEquals(accountKey(carol), accountKey(carol.copy(email = "carol@example.com")))
+        assertNotEquals(accountKey(carol), accountKey(carol.copy(id = "43")))
+        // An id never matches an email or a name that happens to look the same.
+        assertNotEquals(accountKey(carol), accountKey(UserInfo(name = "42")))
+        assertNotEquals(accountKey(carol), accountKey(UserInfo(name = "x", email = "42")))
+    }
 }

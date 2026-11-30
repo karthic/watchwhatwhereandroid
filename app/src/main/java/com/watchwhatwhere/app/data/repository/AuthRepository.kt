@@ -316,6 +316,7 @@ class AuthRepository @Inject constructor(
             ?: return null
         return UserInfo(
             name = name,
+            id = info.id?.takeIf { it.isNotBlank() },
             email = info.email?.takeUnless { it.endsWith("@ms.user") || it.endsWith("@discord.user") },
             picture = absoluteUrl(info.picture),
             provider = info.provider,
@@ -378,7 +379,9 @@ internal fun accountEnded(previous: AuthState, rememberedUser: Boolean): Boolean
 
 /**
  * Which account [user] is, as a key that changes only when the account does: not with the name
- * shown, the picture, the streaming preferences or being offline. The email, or the name for
- * accounts the site keeps no real email for (Microsoft, Discord).
+ * shown, the picture, the streaming preferences or being offline. The site's account id; for a
+ * user remembered by an older app version (no id), the email, or the name for accounts the site
+ * keeps no real email for (Microsoft, Discord).
  */
-internal fun accountKey(user: UserInfo): String = user.email?.let { "email:$it" } ?: "name:${user.name}"
+internal fun accountKey(user: UserInfo): String =
+    user.id?.let { "id:$it" } ?: user.email?.let { "email:$it" } ?: "name:${user.name}"
