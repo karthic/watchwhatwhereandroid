@@ -20,7 +20,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -315,7 +315,7 @@ private fun ArtistHeader(artist: ArtistDetail) {
                 )
             }
             data?.birthday?.takeIf { it.isNotBlank() }?.let { birthday ->
-                val deathday = artist.data?.deathday?.takeIf { it.isNotBlank() }
+                val deathday = data.deathday?.takeIf { it.isNotBlank() }
                 Text(
                     text = if (deathday != null) "$birthday - $deathday" else "Born $birthday",
                     style = MaterialTheme.typography.bodySmall,

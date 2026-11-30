@@ -73,7 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -1297,8 +1297,7 @@ private fun ShareLinks(shareUrl: String, shareText: String, modifier: Modifier =
         )
         val links = listOf(
             "X" to "https://x.com/intent/tweet?text=${Uri.encode(shareText)}&url=${Uri.encode(shareUrl)}",
-            "Bluesky" to Uri.parse("https://bsky.app/intent/compose").buildUpon()
-                .appendQueryParameter("text", "$shareText $shareUrl").build().toString(),
+            "Bluesky" to "https://bsky.app/intent/compose?text=${Uri.encode("$shareText $shareUrl")}",
             "Facebook" to "https://www.facebook.com/sharer/sharer.php?u=${Uri.encode(shareUrl)}",
             "Reddit" to "https://www.reddit.com/submit?url=${Uri.encode(shareUrl)}&title=${Uri.encode(shareText)}"
         )
