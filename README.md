@@ -19,8 +19,9 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Android-brightgreen?logo=android" alt="Android" />
-  <img src="https://img.shields.io/badge/Kotlin-2.0.21-purple?logo=kotlin" alt="Kotlin" />
-  <img src="https://img.shields.io/badge/Jetpack_Compose-BOM_2024.12.01-4285F4?logo=jetpack-compose" alt="Jetpack Compose" />
+  <img src="https://img.shields.io/badge/Kotlin-2.4.21-purple?logo=kotlin" alt="Kotlin" />
+  <img src="https://img.shields.io/badge/Jetpack_Compose-BOM_2026.11.01-4285F4?logo=jetpack-compose" alt="Jetpack Compose" />
+  <a href="https://github.com/karthic/watchwhatwhereandroid/actions/workflows/android.yml"><img src="https://github.com/karthic/watchwhatwhereandroid/actions/workflows/android.yml/badge.svg" alt="Android build" /></a>
   <img src="https://img.shields.io/badge/License-Apache_2.0-blue" alt="License" />
 </p>
 
@@ -51,36 +52,36 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 
 ### 🎥 Rich Detail Pages
 - **Full Metadata** — Ratings (visual 5-star display), runtime, genres, budget, revenue, release dates, and status.
-- **Trailers** — Watch trailers in an integrated player without leaving the app.
+- **Trailers** — Open trailers in the YouTube app (or browser) from any title page.
 - **Cast & Crew** — Browse artist profiles with bios, filmography, and cross-navigation.
 - **TV Series** — Season selectors, episode lists with thumbnails, and per-episode details.
 - **Recommendations** — Discover similar and recommended titles from every detail page.
 
 ### 👤 Account & Personalization
-- **Multi-Provider Sign-In** — Log in with **Google**, **Microsoft**, **Facebook**, or **Discord**.
+- **Multi-Provider Sign-In** — Sign in with **Google**, **Microsoft**, **Facebook**, or **Discord**.
+- **Account Deletion** — Request deletion of your account and its data from the Account screen (or at [watchwhatwhere.com/delete](https://watchwhatwhere.com/delete)).
 - **Custom Lists** — Create, rename, and manage personal watchlists to track what you want to see.
 - **Provider Preferences** — Set your preferred streaming services to personalize your experience.
 
 ### 📡 Offline Ready
-- **Smart Caching** — Previously viewed content is cached for up to 7 days. Browse the app even without an internet connection.
-- **Image Caching** — Posters, backdrops, and thumbnails are cached locally (250 MB) for offline availability.
+- **Smart Caching** — Pages you've viewed open instantly from the phone and refresh in the background; offline, you still see them.
+- **Image Caching** — Posters, backdrops, and thumbnails are kept on the phone (up to 250 MB) for offline viewing.
 - **Graceful Error Handling** — Friendly error screens with one-tap retry when connectivity is restored.
 
 ---
 
 ## 🔒 Security & Privacy
 
-WatchWhatWhere is designed with security and user privacy as a priority:
-
 | Area | Details |
 | --- | --- |
-| **No Ads, No Trackers** | The app does not serve advertisements or embed third-party tracking SDKs. |
-| **HTTPS Everywhere** | All API communication is encrypted over HTTPS/TLS. |
-| **OAuth 2.0 Authentication** | Login flows use industry-standard OAuth 2.0 via official provider SDKs and PKCE-secured web flows — your password is never seen or stored by the app. |
-| **No User Data Storage** | The app does not collect or store personal data on-device beyond your session. Cached content is purely entertainment metadata. |
-| **Server-Side Token Exchange** | Auth codes are securely relayed to the backend for token exchange — raw tokens are never persisted on the client. |
-| **ProGuard / R8 Obfuscation** | Release builds are minified and obfuscated to protect against reverse engineering. |
-| **Minimal Permissions** | Only `INTERNET` and `ACCESS_NETWORK_STATE` are requested — no access to contacts, camera, microphone, location, or storage. |
+| **No Ads, No Trackers** | No advertising, no analytics or tracking SDKs, no advertising ID. |
+| **HTTPS Only** | Cleartext traffic is disabled by the network security config; only system certificate authorities are trusted. |
+| **Sign-In Without SDKs** | Google uses Android's Credential Manager. Microsoft, Facebook and Discord sign in on watchwhatwhere.com in a secure browser tab (Auth Tab / Custom Tab), never in an embedded WebView, so the app never sees your password. The site hands the session to the app with a one-time ticket that only works together with a secret verifier the app keeps (the PKCE idea, RFC 7636). |
+| **Session** | The app holds the same session cookie as the website, in app-private, no-backup storage. It is never backed up or copied to another device, and signing out ends it on the server too. |
+| **CSRF Protection** | Every request that changes data carries the site's double-submit CSRF token. |
+| **No Logging of Secrets** | HTTP logging exists only in debug builds; release builds strip debug logging with R8. |
+| **R8** | Release builds are minified and shrunk. |
+| **Minimal Permissions** | Only `INTERNET` and `ACCESS_NETWORK_STATE`. |
 
 ---
 
@@ -88,16 +89,15 @@ WatchWhatWhere is designed with security and user privacy as a priority:
 
 | Layer | Technology |
 | --- | --- |
-| **Language** | Kotlin 2.0.21 |
-| **UI Framework** | Jetpack Compose BOM 2024.12.01 (Material 3) |
-| **Networking** | Retrofit 2.9.0 + OkHttp 4.12.0 |
-| **Dependency Injection** | Hilt 2.52 |
-| **Image Loading** | Coil 2.5.0 (with 250 MB disk + 25% memory caching) |
-| **Local Persistence** | Room 2.6.1 + Custom ResponseCache |
-| **Serialization** | Kotlinx Serialization 1.6.0 |
-| **Analytics** | Firebase Analytics (BOM 33.7.0) |
-| **Auth** | Google Play Services Auth 21.3.0, OAuth 2.0 WebView (Microsoft, Facebook, Discord) |
-| **Build** | Gradle (Kotlin DSL), AGP 8.7.0, compileSdk 35, targetSdk 35, minSdk 24 |
+| **Language** | Kotlin 2.4.21 (native; no cross-platform frameworks) |
+| **UI** | Jetpack Compose BOM 2026.11.01, Material 3, edge-to-edge, predictive back |
+| **Networking** | Retrofit 3 + OkHttp 5, kotlinx-serialization |
+| **Dependency Injection** | Hilt 2.60 (KSP) |
+| **Images** | Coil 2.7 (250 MB disk cache) |
+| **Offline** | Response cache for public pages + OkHttp HTTP cache |
+| **Sign-In** | AndroidX Browser (Auth Tab / Custom Tabs), AndroidX Credential Manager |
+| **Build** | Gradle 9.9 (Kotlin DSL, version catalog), AGP 9.5, compileSdk 37.1, targetSdk 36, minSdk 24 |
+| **CI** | GitHub Actions (GitHub's own actions only) |
 
 ---
 
@@ -109,7 +109,7 @@ com.watchwhatwhere.app/
 │   ├── api/              # Retrofit API interfaces
 │   ├── cache/            # Custom ResponseCache for offline support
 │   ├── model/            # Kotlinx Serialization data models
-│   └── repository/       # Network-first, cache-fallback repositories
+│   └── repository/       # Repositories: cached pages first, then fresh from the network
 ├── di/                   # Hilt dependency injection modules
 └── ui/
     ├── components/       # Reusable composables (TitleCard, ErrorScreen, etc.)
@@ -118,32 +118,32 @@ com.watchwhatwhere.app/
     └── theme/            # Material 3 theming (colors, typography)
 ```
 
-The app follows a clean **MVVM** pattern with a network-first, cache-fallback data strategy. All API responses are cached locally for offline browsing, and ViewModels expose UI state as observable flows to the Compose layer.
+The app follows **MVVM**: ViewModels expose UI state as flows to Compose. Public pages are cached on the phone for instant and offline browsing; personal data (lists, ratings, profile) is never written to disk.
 
 ---
 
 ## 🚀 Getting Started
 
-### Prerequisites
-- **Android Studio** Hedgehog (2023.1) or later
-- **JDK 17+**
-- **Android SDK** with `compileSdk 35` (minimum SDK 24 / Android 7.0)
+### Builds from GitHub Actions
+Every push to `main` runs [`.github/workflows/android.yml`](.github/workflows/android.yml), which builds, runs the unit
+tests, lint, a 16 KB page-size check and an emulator smoke test against the live site, and produces:
 
-### Build & Run
+- **Debug APK** (`watchwhatwhere-<version>-debug.apk`): installs next to the Play Store app as *WatchWhatWhere Debug*.
+  The newest one is always on the [`debug-latest`](https://github.com/karthic/watchwhatwhereandroid/releases/tag/debug-latest)
+  pre-release, so you can open that page on the phone and install it.
+- **Release AAB** (`watchwhatwhere-<version>-release.aab`): for the Play Console, in the run's artifacts, signed with the
+  upload key when these repository secrets are set: `ANDROID_KEYSTORE_BASE64` (base64 of the keystore file),
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Tags `v*` also create a GitHub release.
+
+### Local build
+Requirements: JDK 17+ and the Android SDK (platform 37.1). Release signing reads a git-ignored `keystore.properties`
+(`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) or the environment variables `ANDROID_KEYSTORE_FILE`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Never commit keystores or passwords.
 
 ```bash
-# Clone the repository
-git clone https://github.com/karthic/watchwhatwhereandroid.git
-cd watchwhatwhereandroid
-
-# Build the debug APK
-./gradlew assembleDebug
-
-# Install on a connected device
-adb install app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
+./gradlew bundleRelease        # app/build/outputs/bundle/release/app-release.aab
 ```
-
-> **Note:** You will need a valid `google-services.json` file in the `app/` directory for Firebase and Google Sign-In to function.
 
 ---
 
