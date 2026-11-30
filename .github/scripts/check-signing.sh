@@ -40,7 +40,11 @@ if [[ "$release_key" == "true" ]]; then
   echo "signed=$signed" >> "$output"
   [[ "$signed" == "true" ]] || fail=1
 else
-  echo "Release AAB: unsigned (no release signing secrets), so it is not published."
+  verdict="not built"
+  if [[ -f "$aab" ]]; then
+    verdict=$("${jdk_bin}jarsigner" -verify "$aab" 2>&1 | head -n 1 || true)
+  fi
+  echo "Release AAB: no release signing secrets, so it is not published (jarsigner: $verdict)."
   echo "signed=false" >> "$output"
 fi
 
@@ -64,12 +68,19 @@ elif [[ -z "$bt" ]] || ! "$bt/apksigner" verify --print-certs "$apk" > "$tmp/apk
   if [[ -f "$tmp/apksigner.txt" ]]; then head -20 "$tmp/apksigner.txt"; fi
   problem "apksigner could not verify the debug APK"
 else
-  sha256=$(sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-f]+)$/\1/p' "$tmp/apksigner.txt")
-  sha1=$(sed -nE 's/^Signer #1 certificate SHA-1 digest: ([0-9a-f]+)$/\1/p' "$tmp/apksigner.txt")
-  sha256="${sha256%%$'\n'*}"
-  sha1="${sha1%%$'\n'*}"
+  # "Signer #1 certificate SHA-256 digest: <hex>" (first signer; hex with or without colons).
+  digest() {
+    local d
+    d=$(sed -nE "s/^Signer[^:]* certificate $1 digest: *([0-9A-Fa-f:]+).*/\\1/p" "$tmp/apksigner.txt")
+    d="${d%%$'\n'*}"
+    d="${d//:/}"
+    printf '%s' "${d,,}"
+  }
+  sha256=$(digest SHA-256)
+  sha1=$(digest SHA-1)
   if [[ -z "$sha256" ]]; then
-    problem "Could not read the debug APK's signing certificate"
+    head -20 "$tmp/apksigner.txt"
+    problem "Could not read the debug APK's signing certificate from the apksigner output above"
   elif [[ "$debug_key" != "true" ]]; then
     echo "Debug APK: signed with the public key in this repository (app/debug.keystore)."
   elif [[ -z "$public_sha256" ]]; then

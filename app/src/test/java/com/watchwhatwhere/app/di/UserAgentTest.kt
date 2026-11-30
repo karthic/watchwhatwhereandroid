@@ -31,7 +31,7 @@ class UserAgentTest {
 
     @Test
     fun controlCharactersBecomeUnderscores() {
-        val ua = UserAgentInterceptor.userAgent("1.1.0", "13\u0000", "Phone\nX\u007fé")
+        val ua = UserAgentInterceptor.userAgent("1.1.0", "13\u0000", "Phone\nX\u007f\u00e9")
         assertEquals("WatchWhatWhere-Android/1.1.0 (Android 13_; Phone_X__)", ua)
         assertEquals(ua, requestWith(ua).header("User-Agent"))
     }
@@ -47,6 +47,6 @@ class UserAgentTest {
     fun headerSafeKeepsTabAndPrintableAsciiOnly() {
         assertEquals("a\tb ~", UserAgentInterceptor.headerSafe("a\tb ~"))
         assertEquals("_", UserAgentInterceptor.headerSafe("\u001f"))
-        assertEquals("__", UserAgentInterceptor.headerSafe("😀"))   // one emoji = two chars
+        assertEquals("__", UserAgentInterceptor.headerSafe("\uD83D\uDE00"))   // one emoji = two chars
     }
 }
