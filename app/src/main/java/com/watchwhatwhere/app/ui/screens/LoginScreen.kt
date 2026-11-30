@@ -27,12 +27,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -67,9 +64,12 @@ import com.watchwhatwhere.app.ui.SiteLinks
 import com.watchwhatwhere.app.ui.TestTags
 import com.watchwhatwhere.app.ui.openWebPage
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -88,6 +88,18 @@ class LoginViewModel @Inject constructor(
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _googleBusy = MutableStateFlow(false)
+    /**
+     * True while the Google account sheet is open. Kept here with the request, so rotating the
+     * phone neither loses the answer nor leaves the screen stuck on "Signing in…" (after the
+     * app is killed, a new ViewModel starts at false).
+     */
+    val googleBusy: StateFlow<Boolean> = _googleBusy.asStateFlow()
+
+    private val _webSignIns = Channel<String>(Channel.CONFLATED)
+    /** A provider to sign in with on the website instead (the Google sheet isn't available). */
+    val webSignIns: Flow<String> = _webSignIns.receiveAsFlow()
 
     init {
         viewModelScope.launch {
@@ -111,16 +123,28 @@ class LoginViewModel @Inject constructor(
         return auth.startWebSignIn(provider)
     }
 
-    fun signInWithGoogleToken(idToken: String) {
+    /**
+     * Google's account sheet, then the site sign-in with its ID token. [activity] is the screen's
+     * activity, which Credential Manager needs to show the sheet: used for this call only.
+     */
+    fun signInWithGoogle(activity: Context) {
+        if (_googleBusy.value) return
+        _googleBusy.value = true
         _message.value = null
         viewModelScope.launch {
-            val result = auth.signInWithGoogleIdToken(idToken)
-            if (result is SignInResult.Failed) _message.value = result.message
+            try {
+                when (val google = requestGoogleIdToken(activity, googleClientId)) {
+                    is GoogleResult.Token -> {
+                        val result = auth.signInWithGoogleIdToken(google.idToken)
+                        if (result is SignInResult.Failed) _message.value = result.message
+                    }
+                    GoogleResult.Cancelled -> Unit
+                    GoogleResult.Unavailable -> _webSignIns.trySend("google")
+                }
+            } finally {
+                _googleBusy.value = false
+            }
         }
-    }
-
-    fun showMessage(text: String?) {
-        _message.value = text
     }
 }
 
@@ -162,25 +186,16 @@ private suspend fun requestGoogleIdToken(context: Context, serverClientId: Strin
 fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val webSignIn = LocalWebSignInLauncher.current
-    val scope = rememberCoroutineScope()
     val signingIn by viewModel.signingIn.collectAsState()
     val message by viewModel.message.collectAsState()
-    var googleBusy by rememberSaveable { mutableStateOf(false) }
+    val googleBusy by viewModel.googleBusy.collectAsState()
     val busy = signingIn || googleBusy
 
     fun signInOnWeb(provider: String?) = webSignIn.launch(viewModel.webSignInUri(provider))
 
-    fun signInWithGoogle() {
-        scope.launch {
-            googleBusy = true
-            viewModel.showMessage(null)
-            when (val result = requestGoogleIdToken(context, viewModel.googleClientId)) {
-                is GoogleResult.Token -> viewModel.signInWithGoogleToken(result.idToken)
-                GoogleResult.Cancelled -> Unit
-                GoogleResult.Unavailable -> signInOnWeb("google")
-            }
-            googleBusy = false
-        }
+    // No Google sheet on this phone: the website sign-in, opened by the activity showing now.
+    LaunchedEffect(viewModel, webSignIn) {
+        viewModel.webSignIns.collect { signInOnWeb(it) }
     }
 
     Surface(
@@ -225,7 +240,7 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
                     Spacer(Modifier.height(32.dp))
 
                     if (viewModel.isEnabled("google")) {
-                        ProviderButton("google", "Continue with Google", Color.White, Color(0xFF1F1F1F), !busy) { signInWithGoogle() }
+                        ProviderButton("google", "Continue with Google", Color.White, Color(0xFF1F1F1F), !busy) { viewModel.signInWithGoogle(context) }
                     }
                     if (viewModel.isEnabled("microsoft")) {
                         ProviderButton("microsoft", "Continue with Microsoft", Color(0xFF2F2F2F), Color.White, !busy) { signInOnWeb("microsoft") }

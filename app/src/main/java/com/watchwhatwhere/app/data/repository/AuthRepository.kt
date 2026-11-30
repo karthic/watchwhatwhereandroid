@@ -16,7 +16,9 @@ import com.watchwhatwhere.app.di.PersistentCookieJar
 import com.watchwhatwhere.app.di.SITE_BASE_URL
 import com.watchwhatwhere.app.di.SignOutHook
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,9 +28,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import retrofit2.HttpException
 import java.io.IOException
 import java.security.MessageDigest
@@ -66,12 +70,16 @@ class AuthRepository @Inject constructor(
         private const val KEY_PENDING_STATE = "pending_state"
         private const val KEY_PENDING_AT = "pending_at"
         private const val PENDING_MAX_AGE_MS = 15 * 60 * 1000L
-        private val SESSION_COOKIES = setOf("loginname", "wwlogged")
+        private const val SESSION_COOKIE = "loginname"
+        private val SESSION_COOKIES = setOf(SESSION_COOKIE, "wwlogged")
+        private val SITE_URL = SITE_BASE_URL.toHttpUrl()
         const val APP_LOGIN_URL = "${SITE_BASE_URL}app-login"
     }
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val random = SecureRandom()
+    // Held by everything that asks the server for the session or changes it (check, sign-in,
+    // sign-out), so an answer about an old cookie can never land after a newer change.
     private val sessionMutex = Mutex()
 
     private val _authState = MutableStateFlow<AuthState>(AuthState.Unknown)
@@ -91,65 +99,109 @@ class AuthRepository @Inject constructor(
      * Ask the server who is signed in. A network or server error keeps the current state (or
      * the last known user, marked offline) instead of signing the user out.
      */
-    suspend fun checkSession(): AuthState = sessionMutex.withLock {
+    suspend fun checkSession(): AuthState = sessionMutex.withLock { checkSessionLocked() }
+
+    /** A signed-in account is remembered on this device (it was signed in at the last check). */
+    fun hasRememberedUser(): Boolean = prefs.contains(KEY_USER)
+
+    /** [checkSession] for a caller that already holds [sessionMutex]. */
+    private suspend fun checkSessionLocked(): AuthState {
+        // The session this request carries: a "nobody is signed in" answer is about it only.
+        val sentSession = sessionCookie()
         val newState = try {
             val body = api.checkSession().string()
             val user = parseUser(body)
-            if (user != null) {
-                saveLastUser(user)
-                AuthState.Authenticated(user)
-            } else {
-                // The server says there is no session (expired or signed out elsewhere).
-                cookieJar.clear(SESSION_COOKIES)
-                clearLastUser()
-                AuthState.Unauthenticated
+            when {
+                user != null -> {
+                    saveLastUser(user)
+                    AuthState.Authenticated(user)
+                }
+                !noSessionAnswerApplies(sentSession, sessionCookie()) ->
+                    // A sign-in set a new session while this request was out: keep it.
+                    keptState()
+                else -> {
+                    // The server says there is no session (expired or signed out elsewhere).
+                    val hadAccount = accountEnded(_authState.value, hasRememberedUser())
+                    cookieJar.clear(SESSION_COOKIES)
+                    clearLastUser()
+                    // Forget that account's data as Sign out does. A website sign-in that is
+                    // under way (its verifier) is kept: it is not that account's.
+                    if (hadAccount) runSignOutHooks()
+                    AuthState.Unauthenticated
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (e !is IOException && e !is HttpException) Log.e(TAG, "Session check failed", e)
-            when (val current = _authState.value) {
-                is AuthState.Authenticated -> current.copy(offline = true)
-                AuthState.Unauthenticated -> current
-                AuthState.Unknown -> loadLastUser()?.let { AuthState.Authenticated(it, offline = true) }
-                    ?: AuthState.Unauthenticated
-            }
+            keptState()
         }
         _authState.value = newState
-        newState
+        return newState
     }
 
-    /** Sign out here and on the server, and forget per-account data on this device. */
-    suspend fun logout() {
-        try {
-            api.logout()
-        } catch (_: Exception) {
-            // Offline: the server token expires on its own; the cookie is gone either way.
+    /** The state when the server's answer can't be used: as it was, or the last known user. */
+    private fun keptState(): AuthState = when (val current = _authState.value) {
+        is AuthState.Authenticated -> current.copy(offline = true)
+        AuthState.Unauthenticated -> current
+        AuthState.Unknown -> loadLastUser()?.let { AuthState.Authenticated(it, offline = true) }
+            ?: AuthState.Unauthenticated
+    }
+
+    private fun sessionCookie(): String? = cookieJar.value(SITE_URL, SESSION_COOKIE)
+
+    /**
+     * Sign out here and on the server, and forget per-account data on this device. Finishes
+     * even if the screen that asked is closed meanwhile.
+     */
+    suspend fun logout() = withContext(NonCancellable) {
+        sessionMutex.withLock {
+            try {
+                api.logout()
+            } catch (_: Exception) {
+                // Offline: the server token expires on its own; the cookie is gone either way.
+            }
+            cookieJar.clear(SESSION_COOKIES)
+            clearLastUser()
+            clearPending()
+            runSignOutHooks()
+            _authState.value = AuthState.Unauthenticated
         }
-        cookieJar.clear(SESSION_COOKIES)
-        clearLastUser()
-        clearPending()
+    }
+
+    /**
+     * Let everything that holds per-account data forget it (never half done). Runs under
+     * [sessionMutex], so a hook must not call back into the session (check, sign-in, sign-out).
+     */
+    private suspend fun runSignOutHooks() = withContext(NonCancellable) {
         for (hook in signOutHooks) {
             try { hook.onSignedOut() } catch (e: Exception) { Log.e(TAG, "Sign-out hook failed", e) }
         }
-        _authState.value = AuthState.Unauthenticated
     }
 
     // ── Google (Credential Manager ID token) ────────────────────────────────
 
     suspend fun signInWithGoogleIdToken(idToken: String): SignInResult {
+        // Never ask the server to sign in with an empty token.
+        if (idToken.isBlank()) return SignInResult.Failed(GOOGLE_NOT_VERIFIED)
         _signingIn.value = true
         try {
-            val body = api.loginWithProvider(fields = mapOf("provider" to "google", "accesstoken" to idToken)).string()
-            val response = decodeLogin(body)
-            val user = parseUser(body)
-            return when {
-                user != null -> {
+            // Locked until the new session is recorded, so a session check that is in flight
+            // (sent without the new cookie) can't answer "signed out" afterwards and clear it.
+            return sessionMutex.withLock {
+                val body = api.loginWithProvider(fields = mapOf("provider" to "google", "accesstoken" to idToken)).string()
+                val user = parseUser(body)
+                if (user != null) {
                     saveLastUser(user)
                     _authState.value = AuthState.Authenticated(user)
                     SignInResult.Success
+                } else {
+                    // A refused token: {"error":"google_token_invalid","message":"..."} (HTTP 200).
+                    SignInResult.Failed(decodeLogin(body)?.message?.takeIf { it.isNotBlank() } ?: GOOGLE_NOT_VERIFIED)
                 }
-                response?.message != null -> SignInResult.Failed(response.message)
-                else -> SignInResult.Failed("Google sign-in couldn't be verified. Please try again.")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             return SignInResult.Failed("Couldn't reach WatchWhatWhere. Check your connection and try again.")
         } catch (e: Exception) {
@@ -221,20 +273,24 @@ class AuthRepository @Inject constructor(
         }
         _signingIn.value = true
         try {
-            val response = api.redeemSignInTicket(
-                app = BuildConfig.APP_LOGIN_APP,
-                ticket = ticket,
-                verifier = verifier
-            )
-            response.body()?.close()
-            response.errorBody()?.close()
-            if (!response.isSuccessful) {
-                return SignInResult.Failed("Sign-in didn't finish. Please try again.")
+            // The redeem and the check after it hold the lock together: a startup session check
+            // sent without the new cookie can't answer in between and clear it.
+            return sessionMutex.withLock {
+                val response = api.redeemSignInTicket(
+                    app = BuildConfig.APP_LOGIN_APP,
+                    ticket = ticket,
+                    verifier = verifier
+                )
+                response.body()?.close()
+                response.errorBody()?.close()
+                when {
+                    !response.isSuccessful -> SignInResult.Failed("Sign-in didn't finish. Please try again.")
+                    checkSessionLocked() is AuthState.Authenticated -> SignInResult.Success
+                    else -> SignInResult.Failed("Sign-in didn't finish. Please try again.")
+                }
             }
-            return when (checkSession()) {
-                is AuthState.Authenticated -> SignInResult.Success
-                else -> SignInResult.Failed("Sign-in didn't finish. Please try again.")
-            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             return SignInResult.Failed("Couldn't reach WatchWhatWhere. Check your connection and try again.")
         } catch (e: Exception) {
@@ -303,3 +359,26 @@ class AuthRepository @Inject constructor(
         return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
 }
+
+private const val GOOGLE_NOT_VERIFIED = "Google sign-in couldn't be verified. Please try again."
+
+/**
+ * A session check's "nobody is signed in" answer is about the session cookie that request
+ * carried ([sent]). If there is a different one now ([current]), a sign-in set a new session
+ * meanwhile, and the answer must not clear it.
+ */
+internal fun noSessionAnswerApplies(sent: String?, current: String?): Boolean = current == null || current == sent
+
+/**
+ * The server has no session: was someone signed in here before ([previous] state, or an
+ * account remembered from an earlier run)? Then that account's data on the device must go.
+ */
+internal fun accountEnded(previous: AuthState, rememberedUser: Boolean): Boolean =
+    previous is AuthState.Authenticated || rememberedUser
+
+/**
+ * Which account [user] is, as a key that changes only when the account does: not with the name
+ * shown, the picture, the streaming preferences or being offline. The email, or the name for
+ * accounts the site keeps no real email for (Microsoft, Discord).
+ */
+internal fun accountKey(user: UserInfo): String = user.email?.let { "email:$it" } ?: "name:${user.name}"
