@@ -1,0 +1,130 @@
+package com.watchwhatwhere.app.data.repository
+
+import android.content.ContextWrapper
+import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
+import com.watchwhatwhere.app.data.model.Review
+import com.watchwhatwhere.app.data.model.ReviewReportReason
+import com.watchwhatwhere.app.data.testJson
+import kotlinx.coroutines.test.runTest
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
+
+class ProfileRepositoryTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    /** Every getdata.php POST the repository sent. */
+    private val sent = mutableListOf<Map<String, String>>()
+
+    /** The site's reply to a POST (an empty body is what it answers when nobody is signed in). */
+    private var reply: (Map<String, String>) -> String = { """{"success":true}""" }
+
+    /** Only postAction is used by these calls; a suspend call answered at once needs no coroutine. */
+    private val api = Proxy.newProxyInstance(
+        WatchWhatWhereApi::class.java.classLoader,
+        arrayOf(WatchWhatWhereApi::class.java),
+        InvocationHandler { _, method, args ->
+            if (method.name != "postAction") throw UnsupportedOperationException(method.name)
+            @Suppress("UNCHECKED_CAST")
+            val fields = args!![0] as Map<String, String>
+            sent += fields
+            reply(fields).toResponseBody()
+        }
+    ) as WatchWhatWhereApi
+
+    private fun repository() = ProfileRepository(
+        api = api,
+        json = testJson,
+        adultFilter = AdultFilter(File(tmp.root, "adult.json"), testJson, AdultListSource { _, _ -> emptyList() }),
+        context = ContextWrapper(null)
+    )
+
+    private val memberReview = Review(author = "Sam", content = "Too long.", source = "user", tima = 1732900000L)
+
+    // ── the change signal ─────────────────────────────────────────────────
+
+    @Test
+    fun everyAcceptedChangeMovesTheSignal() = runTest {
+        val repo = repository()
+        assertEquals(0, repo.changes.value)
+        assertTrue(repo.tagTitle("1", "list").isSuccess)
+        assertTrue(repo.tagTitle("1", "star", extras = mapOf("star" to "4")).isSuccess)
+        assertTrue(repo.submitReview("1", "Good").isSuccess)
+        assertTrue(repo.deleteReview("1").isSuccess)
+        assertTrue(repo.createList("Mine").isSuccess)
+        assertTrue(repo.addToList("5", "1").isSuccess)
+        assertTrue(repo.removeFromList("5", "1").isSuccess)
+        assertTrue(repo.renameList("5", "Ours").isSuccess)
+        assertTrue(repo.deleteList("5").isSuccess)
+        assertEquals(9, repo.changes.value)
+    }
+
+    @Test
+    fun refusedOrSignedOutChangesDontMoveIt() = runTest {
+        val repo = repository()
+        reply = { """{"success":false,"error":"Maximum of 10 share lists allowed"}""" }
+        val refused = repo.createList("Mine").exceptionOrNull()
+        assertTrue(refused is ServerMessageException)
+        assertEquals("Maximum of 10 share lists allowed", refused?.userMessage())
+        reply = { "" }
+        assertTrue(repo.tagTitle("1", "seen").exceptionOrNull() is NotSignedInException)
+        assertTrue(repo.submitReview("1", "Good").exceptionOrNull() is NotSignedInException)
+        assertEquals(0, repo.changes.value)
+    }
+
+    @Test
+    fun readingDoesntMoveIt() = runTest {
+        val repo = repository()
+        reply = { """{"lists":[]}""" }
+        assertTrue(repo.getUserLists().isSuccess)
+        reply = { "[]" }
+        assertTrue(repo.getTags("1").isSuccess)
+        assertEquals(0, repo.changes.value)
+    }
+
+    // ── reporting a review ────────────────────────────────────────────────
+
+    @Test
+    fun aReportSendsTheSitesFieldsAndChangesNothing() = runTest {
+        val repo = repository()
+        assertTrue(repo.reportReview(7217391, memberReview, ReviewReportReason.HARASSMENT).isSuccess)
+        assertEquals(
+            mapOf(
+                "func" to "report", "do" to "put", "titleid" to "7217391", "reason" to "harassment",
+                "author" to "Sam", "tima" to "1732900000"
+            ),
+            sent.single()
+        )
+        assertEquals(0, repo.changes.value)
+    }
+
+    @Test
+    fun aRefusedReportCarriesTheSitesMessage() = runTest {
+        reply = { """{"success":false,"error":"You've reported a lot of reviews today. Please try again tomorrow."}""" }
+        val error = repository().reportReview(1, memberReview, ReviewReportReason.SPAM).exceptionOrNull()
+        assertTrue(error is ServerMessageException)
+        assertEquals("You've reported a lot of reviews today. Please try again tomorrow.", error?.userMessage())
+    }
+
+    @Test
+    fun aReportWhileSignedOutOnTheSiteIsNotSignedIn() = runTest {
+        reply = { "" }
+        val error = repository().reportReview(1, memberReview, ReviewReportReason.SPAM).exceptionOrNull()
+        assertTrue(error is NotSignedInException)
+    }
+
+    @Test
+    fun aReviewTheSiteCantIdentifyIsNotSent() = runTest {
+        val result = repository().reportReview(1, memberReview.copy(tima = null), ReviewReportReason.SPAM)
+        assertTrue(result.isFailure)
+        assertTrue(sent.isEmpty())
+    }
+}

@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -73,10 +74,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
@@ -86,6 +86,8 @@ import com.watchwhatwhere.app.data.model.CastMember
 import com.watchwhatwhere.app.data.model.Episode
 import com.watchwhatwhere.app.data.model.ProductionCompany
 import com.watchwhatwhere.app.data.model.Review
+import com.watchwhatwhere.app.data.model.ReviewReportReason
+import com.watchwhatwhere.app.data.model.ReviewReports
 import com.watchwhatwhere.app.data.model.TitleDetail
 import com.watchwhatwhere.app.data.model.UserInfo
 import com.watchwhatwhere.app.data.model.Video
@@ -96,6 +98,7 @@ import com.watchwhatwhere.app.data.repository.MobileConfigRepository
 import com.watchwhatwhere.app.data.repository.NotAvailableReason
 import com.watchwhatwhere.app.data.repository.ProfileRepository
 import com.watchwhatwhere.app.data.repository.Resource
+import com.watchwhatwhere.app.data.repository.ServerMessageException
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.data.repository.isNetworkError
 import com.watchwhatwhere.app.data.repository.userMessage
@@ -188,6 +191,13 @@ sealed interface OwnReviewChange {
     data class Posted(val text: String) : OwnReviewChange
     data object Deleted : OwnReviewChange
 }
+
+/** A report being written: the review, the reason picked, and [sending] while the site answers. */
+data class ReviewReportState(
+    val review: Review,
+    val reason: ReviewReportReason? = null,
+    val sending: Boolean = false
+)
 
 /** A one-off message for the Snackbar, with an optional action (e.g. Undo). */
 data class DetailMessage(val text: String, val actionLabel: String? = null, val onAction: (() -> Unit)? = null)
@@ -287,6 +297,10 @@ class TitleDetailViewModel @Inject constructor(
     private val _confirmShareList = MutableStateFlow(false)
     val confirmShareList: StateFlow<Boolean> = _confirmShareList.asStateFlow()
 
+    private val _report = MutableStateFlow<ReviewReportState?>(null)
+    /** The review being reported from the app (the reason dialog), or null. */
+    val report: StateFlow<ReviewReportState?> = _report.asStateFlow()
+
     private val _messages = Channel<DetailMessage>(Channel.BUFFERED)
     val messages: Flow<DetailMessage> = _messages.receiveAsFlow()
 
@@ -294,7 +308,13 @@ class TitleDetailViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var tagsJob: Job? = null
     private var editorJob: Job? = null
+    private var reportJob: Job? = null
+    private var prefsJob: Job? = null
     private var lastPrefsRefresh = 0L
+    /** The streaming-preference changes ([TitleRepository.providerPrefsVersion]) already fetched. */
+    private var prefsVersionSeen = repository.providerPrefsVersion.value
+    /** The page is in front (between ON_RESUME and ON_PAUSE). */
+    private var resumed = false
     private var shareListConfirmed = false
 
     init {
@@ -311,10 +331,23 @@ class TitleDetailViewModel @Inject constructor(
                 } else {
                     tagsJob?.cancel()
                     editorJob?.cancel()
+                    reportJob?.cancel()
+                    prefsJob?.cancel()
                     _tagState.value = TagState(isLoading = false)
                     _editor.value = null
                     _ownReview.value = null
+                    _report.value = null
+                    // The next account is asked again before the site creates a public list.
+                    shareListConfirmed = false
+                    _confirmShareList.value = false
                 }
+            }
+        }
+        // A streaming preference saved while the page is in front (e.g. the save finished
+        // after the user came back to it): show it now.
+        viewModelScope.launch {
+            repository.providerPrefsVersion.drop(1).collect {
+                if (resumed) refreshProviderPrefsIfDue()
             }
         }
         // Back online: retry what failed because of the connection.
@@ -385,17 +418,31 @@ class TitleDetailViewModel @Inject constructor(
 
     /** The screen came back to the front (e.g. from the provider preferences): pick up changes. */
     fun onResume() {
+        resumed = true
         refreshProviderPrefsIfDue()
     }
 
+    fun onPause() {
+        resumed = false
+    }
+
+    /**
+     * Fetch the streaming preferences again: at most every 30 s, but at once when they were
+     * changed in the app since the last fetch (the Streaming services screen).
+     */
     private fun refreshProviderPrefsIfDue() {
         if (signedInUser.value == null) return
         if (_uiState.value.detail?.watchurls.isNullOrEmpty()) return
+        val version = repository.providerPrefsVersion.value
         val now = SystemClock.elapsedRealtime()
-        if (lastPrefsRefresh != 0L && now - lastPrefsRefresh < PREFS_REFRESH_MS) return
+        if (lastPrefsRefresh != 0L && now - lastPrefsRefresh < PREFS_REFRESH_MS && version == prefsVersionSeen) return
         lastPrefsRefresh = now
-        viewModelScope.launch {
-            repository.getProviderPrefs().onSuccess { _providerPrefs.value = it }
+        prefsJob?.cancel()
+        prefsJob = viewModelScope.launch {
+            repository.getProviderPrefs().onSuccess {
+                _providerPrefs.value = it
+                prefsVersionSeen = version
+            }
         }
     }
 
@@ -690,6 +737,44 @@ class TitleDetailViewModel @Inject constructor(
         HiddenReviewers.keyOf(review)?.let(hiddenReviewers::show)
     }
 
+    // ── Reporting a review ──────────────────────────────────────────────────
+
+    /** Can [review] be reported from the app (signed in, and the site can tell which review it is)? */
+    fun canReportInApp(review: Review): Boolean =
+        signedInUser.value != null && currentTitleId > 0 && ReviewReports.canSend(review)
+
+    fun startReport(review: Review) {
+        if (_report.value?.sending == true || !canReportInApp(review)) return
+        _report.value = ReviewReportState(review)
+    }
+
+    fun selectReportReason(reason: ReviewReportReason) {
+        _report.update { if (it == null || it.sending) it else it.copy(reason = reason) }
+    }
+
+    fun cancelReport() {
+        if (_report.value?.sending != true) _report.value = null
+    }
+
+    /** Send the report; the Snackbar says how it went (the site's own words when it refuses). */
+    fun sendReport() {
+        val state = _report.value ?: return
+        val reason = state.reason ?: return
+        if (state.sending || currentTitleId <= 0) return
+        _report.value = state.copy(sending = true)
+        reportJob = viewModelScope.launch {
+            val result = profileRepository.reportReview(currentTitleId, state.review, reason)
+            _report.value = null
+            val text = result.fold(
+                onSuccess = { "Thanks. We'll review this report." },
+                onFailure = { e ->
+                    if (e is ServerMessageException) e.userMessage() else "Couldn't send your report. ${e.userMessage()}"
+                }
+            )
+            _messages.trySend(DetailMessage(text))
+        }
+    }
+
     fun showMessage(text: String) {
         _messages.trySend(DetailMessage(text))
     }
@@ -715,13 +800,18 @@ fun TitleDetailScreen(
     onTitleClick: (Long) -> Unit,
     onProdCompanyClick: (Long, String) -> Unit = { _, _ -> },
     onBackClick: () -> Unit,
+    /** Opens the sign-in screen; when given, "Report review" offers it to signed-out users first. */
+    onSignInClick: (() -> Unit)? = null,
     viewModel: TitleDetailViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(titleId) { viewModel.bind(titleId) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.onResume() }
+    LifecycleResumeEffect(viewModel) {
+        viewModel.onResume()
+        onPauseOrDispose { viewModel.onPause() }
+    }
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
             val result = snackbarHostState.showSnackbar(
@@ -770,7 +860,8 @@ fun TitleDetailScreen(
                     onArtistClick = onArtistClick,
                     onTitleClick = onTitleClick,
                     onProdCompanyClick = onProdCompanyClick,
-                    onBackClick = onBackClick
+                    onBackClick = onBackClick,
+                    onSignInClick = onSignInClick
                 )
                 error != null -> Column(Modifier.fillMaxSize()) {
                     DetailTopBar(title = "", showTitle = false, onBack = onBackClick)
@@ -826,7 +917,8 @@ private fun TitleDetailContent(
     onArtistClick: (Long) -> Unit,
     onTitleClick: (Long) -> Unit,
     onProdCompanyClick: (Long, String) -> Unit,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    onSignInClick: (() -> Unit)?
 ) {
     val context = LocalContext.current
     val tagState by viewModel.tagState.collectAsStateWithLifecycle()
@@ -838,10 +930,12 @@ private fun TitleDetailContent(
     val ownReview by viewModel.ownReview.collectAsStateWithLifecycle()
     val hiddenAuthors by viewModel.hiddenReviewAuthors.collectAsStateWithLifecycle()
     val confirmShareList by viewModel.confirmShareList.collectAsStateWithLifecycle()
+    val report by viewModel.report.collectAsStateWithLifecycle()
 
     val signedIn = user != null
     val listState = rememberLazyListState()
     val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+    // A review reported through the contact page (signed out, or one the site can't identify).
     var reportTarget by remember { mutableStateOf<Review?>(null) }
 
     // Work done once per page (not on every recomposition, e.g. every tap on a tag).
@@ -1007,7 +1101,13 @@ private fun TitleDetailContent(
                         signedIn = signedIn,
                         canWrite = signedIn && isOnline,
                         onWrite = viewModel::openReviewEditor,
-                        onReport = { reportTarget = it },
+                        onReport = { review ->
+                            if (viewModel.canReportInApp(review)) {
+                                viewModel.startReport(review)
+                            } else {
+                                reportTarget = review
+                            }
+                        },
                         onHide = viewModel::hideReviewer,
                         onShow = viewModel::showReviewer,
                         modifier = Modifier.detailWidth()
@@ -1080,9 +1180,24 @@ private fun TitleDetailContent(
         )
     }
 
+    report?.let { state ->
+        ReportReasonDialog(
+            state = state,
+            onSelect = viewModel::selectReportReason,
+            onSend = viewModel::sendReport,
+            onDismiss = viewModel::cancelReport
+        )
+    }
+
     reportTarget?.let { review ->
         ReportReviewDialog(
             review = review,
+            onSignIn = onSignInClick?.takeIf { !signedIn }?.let { signIn ->
+                {
+                    reportTarget = null
+                    signIn()
+                }
+            },
             onDismiss = { reportTarget = null },
             onConfirm = {
                 reportTarget = null
@@ -1929,6 +2044,9 @@ private fun ReviewCard(
     expanded: Boolean,
     menu: (@Composable () -> Unit)?
 ) {
+    val locale = LocalConfiguration.current.locales[0]
+    // TMDB reviews carry their date; member reviews only the time they were written (tima).
+    val dateText = remember(review.data, review.tima, locale) { review.dateText(locale) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1970,9 +2088,9 @@ private fun ReviewCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                review.data?.takeIf { it.isNotBlank() }?.let { date ->
+                dateText?.let { date ->
                     Text(
-                        text = date.take(10),
+                        text = date,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2076,8 +2194,17 @@ private fun HiddenReviewRow(review: Review, onShow: () -> Unit, onReport: () -> 
     }
 }
 
+/**
+ * Reporting through the contact page: for signed-out users (offered to sign in first when
+ * [onSignIn] is given) and reviews the site can't identify from the app.
+ */
 @Composable
-private fun ReportReviewDialog(review: Review, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun ReportReviewDialog(
+    review: Review,
+    onSignIn: (() -> Unit)?,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
     val author = review.author?.trim()?.takeIf { it.isNotEmpty() } ?: "Anonymous"
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2085,13 +2212,84 @@ private fun ReportReviewDialog(review: Review, onDismiss: () -> Unit, onConfirm:
         title = { Text("Report this review?") },
         text = {
             Text(
-                "Reports go to the WatchWhatWhere team through the contact page. The details of " +
-                    "this review by $author are copied, so you can paste them into your message " +
-                    "and tell us what's wrong with it."
+                if (onSignIn != null) {
+                    "Sign in to report it from the app. You can also report it through the contact " +
+                        "page: the details of this review by $author are copied, so you can paste " +
+                        "them into your message and tell us what's wrong with it."
+                } else {
+                    "Reports go to the WatchWhatWhere team through the contact page. The details of " +
+                        "this review by $author are copied, so you can paste them into your message " +
+                        "and tell us what's wrong with it."
+                }
             )
         },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("Copy details and open") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        confirmButton = {
+            if (onSignIn != null) {
+                TextButton(onClick = onSignIn) { Text("Sign in to report") }
+            } else {
+                TextButton(onClick = onConfirm) { Text("Copy details and open") }
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                if (onSignIn != null) TextButton(onClick = onConfirm) { Text("Copy details and open") }
+            }
+        }
+    )
+}
+
+/** Report a review from the app: pick a reason, Send (POST func=report); progress while it goes. */
+@Composable
+private fun ReportReasonDialog(
+    state: ReviewReportState,
+    onSelect: (ReviewReportReason) -> Unit,
+    onSend: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val author = state.review.author?.trim()?.takeIf { it.isNotEmpty() } ?: "Anonymous"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Flag, contentDescription = null) },
+        title = { Text("Report this review") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("What's wrong with the review by $author?")
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.selectableGroup()) {
+                    ReviewReportReason.entries.forEach { reason ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .selectable(
+                                    selected = state.reason == reason,
+                                    enabled = !state.sending,
+                                    role = Role.RadioButton,
+                                    onClick = { onSelect(reason) }
+                                ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = state.reason == reason, onClick = null, enabled = !state.sending)
+                            Spacer(Modifier.width(8.dp))
+                            Text(reason.label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onSend, enabled = state.reason != null && !state.sending) {
+                if (state.sending) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sending…")
+                } else {
+                    Text("Send")
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !state.sending) { Text("Cancel") } }
     )
 }
 
@@ -2101,7 +2299,12 @@ private fun copyReportDetails(context: Context, detail: TitleDetail, review: Rev
         appendLine("Report of a review on WatchWhatWhere")
         appendLine("Title: ${detail.nama} ($baseUrl/title/${detail.id})")
         appendLine("Reviewer: ${review.author?.trim()?.takeIf { it.isNotEmpty() } ?: "Anonymous"} (${if (review.source == "user") "WatchWhatWhere member" else "TMDB review"})")
-        review.data?.takeIf { it.isNotBlank() }?.let { appendLine("Date: $it") }
+        val date = review.data?.trim()?.takeIf { it.isNotEmpty() }
+        when {
+            date != null -> appendLine("Date: $date")
+            review.tima != null -> review.dateText(context.resources.configuration.locales[0])
+                ?.let { appendLine("Date: $it (tima ${review.tima})") }
+        }
         appendLine("Review: ${review.content.orEmpty().take(500)}")
         append("What's wrong with it: ")
     }

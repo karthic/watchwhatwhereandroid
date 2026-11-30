@@ -8,8 +8,11 @@ import com.watchwhatwhere.app.data.model.CreateListResponse
 import com.watchwhatwhere.app.data.model.ProfilePageResponse
 import com.watchwhatwhere.app.data.model.ProfileResponse
 import com.watchwhatwhere.app.data.model.ProfileTitleItem
+import com.watchwhatwhere.app.data.model.Review
 import com.watchwhatwhere.app.data.model.ReviewItem
 import com.watchwhatwhere.app.data.model.ReviewPageResponse
+import com.watchwhatwhere.app.data.model.ReviewReportReason
+import com.watchwhatwhere.app.data.model.ReviewReports
 import com.watchwhatwhere.app.data.model.TagResponse
 import com.watchwhatwhere.app.data.model.UserList
 import com.watchwhatwhere.app.data.model.UserListItem
@@ -24,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -61,6 +65,14 @@ class ProfileRepository @Inject constructor(
      * it). Null when the account has none or it hasn't been loaded ([refreshDefaultShareList]).
      */
     val defaultShareListId: StateFlow<String?> = _defaultShareListId.asStateFlow()
+
+    private val _changes = MutableStateFlow(0)
+    /**
+     * Goes up by one after every change the site accepted to the user's tags (watchlist, seen,
+     * votes, ratings, share), reviews or lists, wherever in the app it was made: screens that
+     * show those lists reload when it moves. Refused or failed changes don't count.
+     */
+    val changes: StateFlow<Int> = _changes.asStateFlow()
 
     // ─────────────────────────────────────────────
     // Profile lists (watchlist, seenlist, rated, reviews): pages for a Paginator
@@ -135,26 +147,26 @@ class ProfileRepository @Inject constructor(
      * Returns the new list (null if the site didn't send it back). Fails with the site's message,
      * e.g. "Maximum of 10 share lists allowed".
      */
-    suspend fun createList(name: String, privacy: String = "private"): Result<UserList?> = resultOf {
+    suspend fun createList(name: String, privacy: String = "private"): Result<UserList?> = changing {
         val root = action("func" to "userlist", "do" to "put", "dowhat" to "createlist", "nama" to name, "privacy" to privacy)
         (root as? JsonObject)?.let { json.decodeFromJsonElement(CreateListResponse.serializer(), it).list }
     }
 
-    suspend fun deleteList(listId: String): Result<Unit> = resultOf {
+    suspend fun deleteList(listId: String): Result<Unit> = changing {
         action("func" to "userlist", "do" to "del", "dowhat" to "dellist", "listid" to listId)
         if (_defaultShareListId.value == listId) _defaultShareListId.value = null
     }
 
-    suspend fun renameList(listId: String, name: String): Result<Unit> = resultOf {
+    suspend fun renameList(listId: String, name: String): Result<Unit> = changing {
         action("func" to "userlist", "do" to "put", "dowhat" to "renamelist", "listid" to listId, "nama" to name)
     }
 
-    suspend fun removeFromList(listId: String, titleId: String): Result<Unit> = resultOf {
+    suspend fun removeFromList(listId: String, titleId: String): Result<Unit> = changing {
         action("func" to "userlist", "do" to "del", "dowhat" to "delitem", "listid" to listId, "titleid" to titleId)
     }
 
     /** Add a title to one of the user's lists (fails with "List not found" for a list that isn't theirs). */
-    suspend fun addToList(listId: String, titleId: String): Result<Unit> = resultOf {
+    suspend fun addToList(listId: String, titleId: String): Result<Unit> = changing {
         action("func" to "userlist", "do" to "put", "dowhat" to "additem", "listid" to listId, "titleid" to titleId)
     }
 
@@ -183,7 +195,7 @@ class ProfileRepository @Inject constructor(
      * when the account has none (the same as the website's Share button). Fails with the site's
      * message when it can't (e.g. the 10-list cap).
      */
-    suspend fun shareTitle(titleId: String): Result<Unit> = resultOf {
+    suspend fun shareTitle(titleId: String): Result<Unit> = changing {
         action("func" to "tag", "do" to "put", "titleid" to titleId, "tag" to "share")
         if (_defaultShareListId.value == null) {
             // The site may have just created the default list.
@@ -200,7 +212,7 @@ class ProfileRepository @Inject constructor(
         tag: String,
         action: String = "put",
         extras: Map<String, String> = emptyMap()
-    ): Result<Unit> = resultOf {
+    ): Result<Unit> = changing {
         val fields = mutableMapOf("func" to "tag", "do" to action, "titleid" to titleId, "tag" to tag)
         fields.putAll(extras)
         actionFields(fields)
@@ -228,12 +240,24 @@ class ProfileRepository @Inject constructor(
         }
     }
 
-    suspend fun submitReview(titleId: String, content: String): Result<Unit> = resultOf {
+    suspend fun submitReview(titleId: String, content: String): Result<Unit> = changing {
         action("func" to "review", "do" to "put", "titleid" to titleId, "content" to content)
     }
 
-    suspend fun deleteReview(titleId: String): Result<Unit> = resultOf {
+    suspend fun deleteReview(titleId: String): Result<Unit> = changing {
         action("func" to "review", "do" to "del", "titleid" to titleId)
+    }
+
+    /**
+     * Report someone's review to the WatchWhatWhere team (func=report). Fails with the site's
+     * message when it refuses (e.g. the daily limit of 20 reports), with [NotSignedInException]
+     * when the site answers nothing (signed out), and with [IllegalArgumentException] for a
+     * review the site couldn't identify ([ReviewReports.canSend]: check it first).
+     */
+    suspend fun reportReview(titleId: Long, review: Review, reason: ReviewReportReason): Result<Unit> = resultOf {
+        val fields = ReviewReports.fields(titleId, review, reason)
+            ?: throw IllegalArgumentException("This review can't be reported from the app.")
+        actionFields(fields)
     }
 
     // ─────────────────────────────────────────────
@@ -258,6 +282,10 @@ class ProfileRepository @Inject constructor(
     // ─────────────────────────────────────────────
 
     private suspend fun post(vararg fields: Pair<String, String>): String = api.postAction(mapOf(*fields)).string()
+
+    /** [resultOf] for a change to the user's data: counts it in [changes] when the site accepted it. */
+    private inline fun <T> changing(block: () -> T): Result<T> =
+        resultOf(block).onSuccess { _changes.update { it + 1 } }
 
     private suspend fun action(vararg fields: Pair<String, String>) = actionFields(mapOf(*fields))
 

@@ -3,6 +3,10 @@ package com.watchwhatwhere.app.data.model
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okio.ByteString.Companion.encodeUtf8
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Full title detail response
@@ -170,9 +174,97 @@ data class Collection(
 data class Review(
     val author: String? = null,
     val content: String? = null,
-    val data: String? = null, // Date string
-    val source: String? = null // "user" or "tmdb"
-)
+    val data: String? = null, // Date string (TMDB reviews)
+    val source: String? = null, // "user" or "tmdb"
+    /**
+     * When a member review (reviews_site) was written: unix seconds, sent as a number or a
+     * numeric string (both decode). With the author it names the review in a report.
+     */
+    val tima: Long? = null
+) {
+    /**
+     * The date to show: a TMDB review's own date (its first 10 characters), else the day of a
+     * member review's [tima] ("MMM d, yyyy" in [locale], like the Lists tab), else null.
+     */
+    fun dateText(locale: Locale, zone: TimeZone = TimeZone.getDefault()): String? {
+        data?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.take(10) }
+        val seconds = tima?.takeIf { it > 0 } ?: return null
+        return SimpleDateFormat("MMM d, yyyy", locale).apply { timeZone = zone }.format(Date(seconds * 1000))
+    }
+}
+
+/** Why a review is reported: [value] is what the site expects (func=report), [label] what the user reads. */
+enum class ReviewReportReason(val value: String, val label: String) {
+    SPAM("spam", "Spam"),
+    HARASSMENT("harassment", "Harassment or hate"),
+    SEXUAL("sexual", "Sexual content"),
+    SPOILERS("spoilers", "Spoilers"),
+    OTHER("other", "Something else")
+}
+
+/**
+ * Reporting a review to the site (POST getdata.php func=report do=put, inputs/getdata.php
+ * putData::report). The site names a review the way the title JSON lists it: a member review by
+ * the title id, its [Review.tima] and its author; a TMDB review by the title id, its author and
+ * its date (optional).
+ */
+object ReviewReports {
+    /** The site refuses longer author names (mb_strlen, so counted in code points). */
+    const val MAX_AUTHOR_LENGTH = 100
+
+    private val SITE_DATE = Regex("""\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?""")
+    private val DAY = Regex("""\d{4}-\d{2}-\d{2}""")
+
+    /** PHP's trim() set: the site trims the author with it before looking the review up. */
+    private const val PHP_TRIM = " \t\n\r\u0000\u000B"
+
+    /** A member review (from reviews_site; the title page marks them "user"). */
+    fun isMember(review: Review): Boolean = review.source == "user"
+
+    /**
+     * The author as the site looks it up (trimmed like PHP's trim(), so a name with other
+     * spaces around it still matches), or null when the site couldn't take it (empty or too long).
+     */
+    fun authorOf(review: Review): String? {
+        val author = review.author?.trim { it in PHP_TRIM }?.takeIf { it.isNotEmpty() } ?: return null
+        return author.takeIf { it.codePointCount(0, it.length) <= MAX_AUTHOR_LENGTH }
+    }
+
+    /**
+     * The date the site accepts for a TMDB review: [data] when it is yyyy-MM-dd (optionally with
+     * a time), else its first 10 characters when they are yyyy-MM-dd, else "" (no date).
+     */
+    fun tmdbDate(data: String?): String {
+        val text = data?.trim().orEmpty()
+        if (SITE_DATE.matches(text)) return text
+        val day = text.take(10)
+        return if (DAY.matches(day)) day else ""
+    }
+
+    /** Can the site identify this review (so it can be reported from the app)? */
+    fun canSend(review: Review): Boolean =
+        authorOf(review) != null && (!isMember(review) || (review.tima ?: 0L) > 0L)
+
+    /** The form fields of a report, or null when the site couldn't identify the review ([canSend]). */
+    fun fields(titleId: Long, review: Review, reason: ReviewReportReason): Map<String, String>? {
+        if (titleId <= 0 || !canSend(review)) return null
+        val author = authorOf(review) ?: return null
+        val fields = linkedMapOf(
+            "func" to "report",
+            "do" to "put",
+            "titleid" to titleId.toString(),
+            "reason" to reason.value,
+            "author" to author
+        )
+        if (isMember(review)) {
+            fields["tima"] = review.tima.toString()
+        } else {
+            fields["source"] = "tmdb"
+            fields["date"] = tmdbDate(review.data)
+        }
+        return fields
+    }
+}
 
 @Serializable
 data class WatchUrl(

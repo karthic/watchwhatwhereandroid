@@ -148,7 +148,7 @@ interface WatchWhatWhereApi {
     // ─────────────────────────────────────────────
 
     /**
-     * Generic POST action for profile, tag, review, userlist, viewlist, provpref endpoints.
+     * Generic POST action for profile, tag, review, report, userlist, viewlist, provpref endpoints.
      * All share the same getdata.php endpoint but with different func/do/dowhat params.
      * Read the reply with SiteJson.actionReply (refusals are HTTP 200 {"success":false,...}).
      */
