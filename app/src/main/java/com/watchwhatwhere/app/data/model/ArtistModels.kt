@@ -31,7 +31,11 @@ data class ArtistData(
     val profilePath: String? = null,
     @SerialName("profile_path_small")
     val profilePathSmall: String? = null
-)
+) {
+    /** The photo to load (always the small copy, see [ImageUrls]). */
+    val profileUrl: String?
+        get() = ImageUrls.small(profilePathSmall, profilePath)
+}
 
 @Serializable
 data class ArtistCredit(
@@ -42,7 +46,9 @@ data class ArtistCredit(
 )
 
 /**
- * Search result item
+ * One row of GET /jsonc/search?q= (server: inputs/getsearchjson.php). Titles carry
+ * poster_path (already the small copy) and startYear; artists come back in the same array with
+ * typa "artist" and a profile_path instead. Ids and ratings are strings.
  */
 @Serializable
 data class SearchResult(
@@ -51,15 +57,36 @@ data class SearchResult(
     val nama: String,
     @SerialName("poster_path")
     val posterPath: String? = null,
+    @SerialName("profile_path")
+    val profilePath: String? = null,
     val startYear: String? = null,
     val rating: String? = null
 ) {
-    fun toTitleItem(): TitleItem = TitleItem(
-        id = id.toLongOrNull() ?: 0,
-        nama = nama,
-        typa = typa,
-        posterPathSmall = posterPath,
-        startYear = startYear,
-        rating = rating?.toDoubleOrNull()
-    )
+    val isArtist: Boolean
+        get() = typa == "artist"
+
+    fun toTitleItem(): TitleItem? = id.toLongOrNull()?.let {
+        TitleItem(
+            id = it,
+            nama = nama,
+            typa = typa,
+            posterPathSmall = posterPath?.takeIf { p -> p.isNotBlank() },
+            startYear = startYear?.takeIf { y -> y.isNotBlank() },
+            rating = rating?.toDoubleOrNull()
+        )
+    }
+
+    fun toArtistResult(): ArtistSearchResult? = id.toLongOrNull()?.let {
+        ArtistSearchResult(id = it, name = nama, profilePath = profilePath?.takeIf { p -> p.isNotBlank() })
+    }
+}
+
+/** An artist found by search: open it with the artist screen (its id is an artist id, not a title id). */
+data class ArtistSearchResult(
+    val id: Long,
+    val name: String,
+    val profilePath: String? = null
+) {
+    val profileUrl: String?
+        get() = ImageUrls.small(profilePath)
 }

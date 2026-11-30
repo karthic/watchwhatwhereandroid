@@ -24,12 +24,15 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.watchwhatwhere.app.data.model.ArtistDetail
 import com.watchwhatwhere.app.data.model.TitleItem
+import com.watchwhatwhere.app.data.repository.NotAvailableReason
+import com.watchwhatwhere.app.data.repository.Resource
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.ui.components.ErrorScreen
 import com.watchwhatwhere.app.ui.components.getErrorMessage
 import com.watchwhatwhere.app.ui.components.TitleCarousel
 import com.watchwhatwhere.app.ui.theme.CardBackground
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,7 +42,13 @@ import javax.inject.Inject
 data class ArtistUiState(
     val isLoading: Boolean = true,
     val artist: ArtistDetail? = null,
-    val error: Throwable? = null
+    val error: Throwable? = null,
+    /** Hidden on the site or removed: show "not available" (error stays null). */
+    val notAvailable: NotAvailableReason? = null,
+    /** The page shown is the copy saved on this phone (epoch ms it was saved); null = fresh. */
+    val savedAt: Long? = null,
+    /** The fresh copy couldn't be loaded (offline when it is an IOException): the saved copy stays. */
+    val refreshError: Throwable? = null
 )
 
 @HiltViewModel
@@ -49,23 +58,30 @@ class ArtistViewModel @Inject constructor(
     
     private val _uiState = MutableStateFlow(ArtistUiState())
     val uiState: StateFlow<ArtistUiState> = _uiState.asStateFlow()
+
+    private var currentArtistId: Long? = null
+    private var loadJob: Job? = null
     
+    /** Load an artist (coming back to the same one keeps what is shown, unless it failed). */
     fun load(artistId: Long) {
-        viewModelScope.launch {
-            _uiState.value = ArtistUiState(isLoading = true)
-            repository.getArtist(artistId)
-                .onSuccess { artist ->
-                    _uiState.value = ArtistUiState(
+        val state = _uiState.value
+        if (artistId == currentArtistId && (loadJob?.isActive == true || state.artist != null || state.notAvailable != null)) return
+        currentArtistId = artistId
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            repository.artist(artistId).collect { result ->
+                _uiState.value = when (result) {
+                    Resource.Loading -> ArtistUiState(isLoading = true)
+                    is Resource.Data -> ArtistUiState(
                         isLoading = false,
-                        artist = artist
+                        artist = result.value,
+                        savedAt = result.savedAt,
+                        refreshError = result.refreshError
                     )
+                    is Resource.NotAvailable -> ArtistUiState(isLoading = false, notAvailable = result.reason)
+                    is Resource.Failed -> ArtistUiState(isLoading = false, error = result.error)
                 }
-                .onFailure { e ->
-                    _uiState.value = ArtistUiState(
-                        isLoading = false,
-                        error = e
-                    )
-                }
+            }
         }
     }
 }

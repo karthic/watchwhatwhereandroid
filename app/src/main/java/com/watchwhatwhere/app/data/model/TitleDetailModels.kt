@@ -2,6 +2,7 @@ package com.watchwhatwhere.app.data.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import okio.ByteString.Companion.encodeUtf8
 
 /**
  * Full title detail response
@@ -58,6 +59,14 @@ data class TitleData(
     @SerialName("first_air_date")
     val firstAirDate: String? = null
 ) {
+    /** The poster to load (always the small copy, see [ImageUrls]). */
+    val posterUrl: String?
+        get() = ImageUrls.small(posterPathSmall, posterPath)
+
+    /** The header image: the small backdrop, or the small poster when there is no backdrop. */
+    val backdropUrl: String?
+        get() = ImageUrls.small(backdropPathSmall, backdropPath) ?: posterUrl
+
     // Get rating as a value out of 5 stars
     val starRating: Float?
         get() {
@@ -94,9 +103,9 @@ data class Episode(
     val displayName: String
         get() = "S${seasonnum ?: 0}E${episodenum ?: 0} - ${name ?: nama ?: "Episode"}"
     
-    // Get still image from episodeinfo if not directly available
+    // Get still image from episodeinfo if not directly available (always the small copy)
     val resolvedStillPath: String?
-        get() = stillPathSmall ?: stillPath ?: episodeinfo?.stillPathSmall
+        get() = ImageUrls.small(stillPathSmall, stillPath) ?: ImageUrls.small(episodeinfo?.stillPathSmall)
 }
 
 @Serializable
@@ -133,7 +142,11 @@ data class CastMember(
     val profilePathSmall: String? = null,
     @SerialName("profile_path")
     val profilePath: String? = null
-)
+) {
+    /** The photo to load (always the small copy, see [ImageUrls]). */
+    val profileUrl: String?
+        get() = ImageUrls.small(profilePathSmall, profilePath)
+}
 
 @Serializable
 data class ProductionCompany(
@@ -141,7 +154,10 @@ data class ProductionCompany(
     val nama: String,
     @SerialName("logo_path")
     val logoPath: String? = null
-)
+) {
+    val logoUrl: String?
+        get() = ImageUrls.small(logoPath)
+}
 
 @Serializable
 data class Collection(
@@ -173,4 +189,22 @@ data class WatchUrl(
     
     val isFree: Boolean
         get() = viewcost == "free"
+
+    val logoUrl: String?
+        get() = ImageUrls.normalize(logo)
+
+    /**
+     * The link to open when the user taps this option: the site's click redirect
+     * (https://watchwhatwhere.com/watch/<base64 {"id":titleId,"wid":id}>, inputs/watch.php), the
+     * same link the website uses. The site counts the click, refuses titles hidden since this
+     * page was saved, and redirects to [pageurl]. Falls back to [pageurl] without a title id.
+     */
+    val clickUrl: String?
+        get() {
+            if (pageurl.isNullOrBlank()) return null
+            val title = titleid ?: return pageurl
+            return WATCH_REDIRECT_BASE + "{\"id\":$title,\"wid\":$id}".encodeUtf8().base64()
+        }
 }
+
+private const val WATCH_REDIRECT_BASE = "https://watchwhatwhere.com/watch/"

@@ -20,21 +20,30 @@ import com.watchwhatwhere.app.data.model.HomeResponse
 import com.watchwhatwhere.app.data.model.TitleItem
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
 import com.watchwhatwhere.app.data.repository.PrefetchManager
+import com.watchwhatwhere.app.data.repository.Resource
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.ui.components.ErrorScreen
 import com.watchwhatwhere.app.ui.components.getErrorMessage
 import com.watchwhatwhere.app.ui.components.TitleCarousel
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class HomeUiState(
     val isLoading: Boolean = true,
     val categories: List<Pair<String, List<TitleItem>>> = emptyList(),
-    val error: Throwable? = null
+    val error: Throwable? = null,
+    /** The rows shown are the copy saved on this phone (epoch ms it was saved); null = fresh. */
+    val savedAt: Long? = null,
+    /** A saved copy is shown while the fresh one loads. */
+    val refreshing: Boolean = false,
+    /** The fresh copy couldn't be loaded (offline when it is an IOException): the saved copy stays. */
+    val refreshError: Throwable? = null
 )
 
 @HiltViewModel
@@ -46,31 +55,41 @@ class HomeViewModel @Inject constructor(
     
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    private var loadJob: Job? = null
     
     init {
         loadHome()
     }
     
+    /** Load (or reload) the home rows: the saved copy at once, then the fresh one. */
     fun loadHome() {
-        viewModelScope.launch {
-            _uiState.value = HomeUiState(isLoading = true)
-            repository.getHome()
-                .onSuccess { response ->
-                    val categories = response.toCategories()
-                    _uiState.value = HomeUiState(
-                        isLoading = false,
-                        categories = categories
-                    )
-                    // Register all title IDs for background prefetch
-                    val allIds = categories.flatMap { it.second }.map { it.id }
-                    prefetchManager.registerTitleIds(allIds)
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            repository.home().collect { result ->
+                when (result) {
+                    Resource.Loading -> _uiState.update { it.copy(isLoading = it.categories.isEmpty(), error = null) }
+                    is Resource.Data -> {
+                        val categories = result.value.toCategories()
+                        _uiState.value = HomeUiState(
+                            isLoading = false,
+                            categories = categories,
+                            savedAt = result.savedAt,
+                            refreshing = result.refreshing,
+                            refreshError = result.refreshError
+                        )
+                        if (!result.fromCache) {
+                            // Save the first home titles for offline use (Wi-Fi, once a day, capped).
+                            prefetchManager.onHomeLoaded(categories.flatMap { it.second }.map { it.id })
+                        }
+                    }
+                    is Resource.Failed -> _uiState.update {
+                        if (it.categories.isEmpty()) HomeUiState(isLoading = false, error = result.error)
+                        else it.copy(isLoading = false, refreshing = false, refreshError = result.error)
+                    }
+                    is Resource.NotAvailable -> _uiState.update { it.copy(isLoading = false) }
                 }
-                .onFailure { error ->
-                    _uiState.value = HomeUiState(
-                        isLoading = false,
-                        error = error
-                    )
-                }
+            }
         }
     }
     

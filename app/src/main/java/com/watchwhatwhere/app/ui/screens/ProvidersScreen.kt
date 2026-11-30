@@ -30,19 +30,20 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
-import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
 import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.ProviderInfo
 import com.watchwhatwhere.app.data.model.TitleItem
-import com.watchwhatwhere.app.data.model.TitleItemWrapper
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
+import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.TitleRepository
+import com.watchwhatwhere.app.data.repository.userMessage
 import com.watchwhatwhere.app.ui.components.TitleCard
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -72,7 +73,6 @@ data class ProvidersUiState(
 
 @HiltViewModel
 class ProvidersViewModel @Inject constructor(
-    private val api: WatchWhatWhereApi,
     private val configRepository: MobileConfigRepository,
     private val titleRepository: TitleRepository,
     private val authRepository: AuthRepository
@@ -81,16 +81,33 @@ class ProvidersViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ProvidersUiState())
     val uiState: StateFlow<ProvidersUiState> = _uiState.asStateFlow()
 
+    /** Pages of the selected service's titles (restarted, cancelling the old request, on every switch). */
+    private val titlesPaginator = Paginator<TitleItem, Long>(viewModelScope, keyOf = { it.id })
+
     val genres: List<String>
         get() = configRepository.config.value?.content?.genres ?: emptyList()
 
     init {
         loadProviders()
+        viewModelScope.launch {
+            titlesPaginator.state.collect { page ->
+                if (_uiState.value.selectedProvider == null) return@collect
+                _uiState.update {
+                    it.copy(
+                        titles = page.items,
+                        titlesLoading = page.isLoadingFirstPage || page.isLoadingMore,
+                        titlesError = page.error?.userMessage(),
+                        canLoadMore = page.canLoadMore
+                    )
+                }
+            }
+        }
     }
 
     private fun loadProviders() {
         viewModelScope.launch {
             // Use config providers which have label, viewcost, logo
+            configRepository.loadLocal()
             val configProviders = configRepository.config.value?.content?.providers ?: emptyList()
             
             // Fetch provider prefs (prio/hide)
@@ -132,14 +149,16 @@ class ProvidersViewModel @Inject constructor(
             currentOffset = 0,
             selectedGenre = null
         )
-        loadTitles(provider.source)
+        titlesPaginator.restart { page -> titleRepository.providerPage(provider.source, null, page) }
     }
 
     fun clearProvider() {
+        titlesPaginator.cancel()
         _uiState.value = _uiState.value.copy(
             selectedProvider = null,
             titles = emptyList(),
             titlesError = null,
+            titlesLoading = false,
             selectedGenre = null
         )
     }
@@ -154,49 +173,16 @@ class ProvidersViewModel @Inject constructor(
             canLoadMore = false,
             currentOffset = 0
         )
-        loadTitles(provider.source, genre)
+        titlesPaginator.restart { page -> titleRepository.providerPage(provider.source, genre, page) }
     }
 
     fun loadMore() {
-        val state = _uiState.value
-        if (state.titlesLoading || !state.canLoadMore) return
-        val provider = state.selectedProvider ?: return
-        val nextOffset = state.currentOffset + 100
-        _uiState.value = state.copy(titlesLoading = true, currentOffset = nextOffset)
-        loadTitles(provider.source, state.selectedGenre, nextOffset, append = true)
+        titlesPaginator.loadMore()
     }
 
-    private fun loadTitles(source: String, genre: String? = null, offset: Int = 0, append: Boolean = false) {
-        viewModelScope.launch {
-            try {
-                val wrappers = when {
-                    offset > 0 && genre != null -> api.getProviderTitlesWithOffset(source, genre, offset)
-                    offset > 0 -> api.getProviderTitlesWithOffsetOnly(source, offset)
-                    genre != null -> api.getProviderTitlesWithGenre(source, genre)
-                    else -> api.getProviderTitles(source)
-                }
-                val titles = wrappers.map { it.data }
-                val current = if (append) _uiState.value.titles else emptyList()
-                _uiState.value = _uiState.value.copy(
-                    titles = current + titles,
-                    titlesLoading = false,
-                    canLoadMore = wrappers.size >= 100
-                )
-            } catch (e: Exception) {
-                // JSON parse errors (empty/malformed response) → treat as no titles
-                val isParseError = e is kotlinx.serialization.SerializationException ||
-                        e is IllegalArgumentException ||
-                        e.message?.contains("JSON", ignoreCase = true) == true ||
-                        e.message?.contains("Expected", ignoreCase = true) == true
-                val current = if (append) _uiState.value.titles else emptyList()
-                _uiState.value = _uiState.value.copy(
-                    titles = current,
-                    titlesLoading = false,
-                    titlesError = if (isParseError) null else e.message,
-                    canLoadMore = false
-                )
-            }
-        }
+    /** Load the page of titles that failed again. */
+    fun retryTitles() {
+        titlesPaginator.retry()
     }
 }
 

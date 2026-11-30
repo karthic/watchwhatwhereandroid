@@ -69,16 +69,21 @@ data class ProviderPref(
     val status: String // "prio" or "hide"
 )
 
+/**
+ * A streaming service, from the configuration's content.providers (the same list the
+ * Providers tab uses). [viewcost] and [logo] can be missing (null), so every use must allow that.
+ */
 @Serializable
 data class Provider(
     val source: String,
     val viewcost: String? = null,
     val logo: String? = null,
     val label: String? = null
-)
+) {
+    val logoUrl: String?
+        get() = ImageUrls.normalize(logo)
 
-@Serializable
-data class ProviderPrefsResponse(
-    val success: Boolean? = null,
-    val prefs: Map<String, String>? = null
-)
+    /** The name to show: the label, or the source id made readable. */
+    val displayName: String
+        get() = label?.takeIf { it.isNotBlank() } ?: source.replace("_", " ")
+}

@@ -21,9 +21,13 @@ data class TitleItem(
 ) {
     val isFree: Boolean
         get() = wu?.contains("free") == true
-    
+
+    /** The poster to load (always the small copy, see [ImageUrls]). */
+    val posterUrl: String?
+        get() = ImageUrls.small(posterPathSmall, posterPath)
+
     val displayTitle: String
-        get() = if (startYear != null) "$nama ($startYear)" else nama
+        get() = if (!startYear.isNullOrBlank()) "$nama ($startYear)" else nama
 }
 
 /**
@@ -63,6 +67,28 @@ data class HomeResponse(
     val video: List<TitleItem>? = null,
     val videoGame: List<TitleItem>? = null
 ) {
+    /** The same rows with [transform] applied to each (used to leave titles out). */
+    fun mapRows(transform: (List<TitleItem>) -> List<TitleItem>): HomeResponse = HomeResponse(
+        trend = trend?.let(transform),
+        free = free?.let(transform),
+        freeMovie = freeMovie?.let(transform),
+        freeTv = freeTv?.let(transform),
+        isfree = isfree?.let(transform),
+        isnowplaying = isnowplaying?.let(transform),
+        ispopular = ispopular?.let(transform),
+        istoprated = istoprated?.let(transform),
+        isupcoming = isupcoming?.let(transform),
+        movie = movie?.let(transform),
+        tvMovie = tvMovie?.let(transform),
+        tvSeries = tvSeries?.let(transform),
+        tvMiniSeries = tvMiniSeries?.let(transform),
+        tvSpecial = tvSpecial?.let(transform),
+        tvShort = tvShort?.let(transform),
+        short = short?.let(transform),
+        video = video?.let(transform),
+        videoGame = videoGame?.let(transform)
+    )
+
     fun toCategories(): List<Pair<String, List<TitleItem>>> {
         return listOfNotNull(
             trend?.takeIf { it.isNotEmpty() }?.let { "Trending" to it },

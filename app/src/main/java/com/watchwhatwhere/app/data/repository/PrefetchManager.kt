@@ -2,238 +2,135 @@ package com.watchwhatwhere.app.data.repository
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
+import android.os.BatteryManager
+import android.os.PowerManager
 import android.util.Log
-import coil.ImageLoader
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
-import com.watchwhatwhere.app.data.cache.ResponseCache
 import com.watchwhatwhere.app.data.model.TitleDetail
+import com.watchwhatwhere.app.data.net.ConnectivityObserver
+import com.watchwhatwhere.app.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Prefetches title detail JSON and all images for home screen titles (WiFi only).
- * Monitors WiFi state: pauses when WiFi drops, resumes when WiFi reconnects.
+ * Saves the first home titles (and their small images) on the phone so they open instantly and
+ * offline. Deliberately small and polite:
+ *  - at most once a day, for the first [MAX_TITLES] titles of the home page (no adult titles),
+ *    titles saved less than a day ago are skipped;
+ *  - small images only: poster, backdrop and the first few cast photos;
+ *  - only on an unmetered, working (validated) network, not with Data Saver on, not in Battery
+ *    Saver and not on a low battery; checked again before every item, so it stops as soon as
+ *    that changes;
+ *  - one item at a time on Dispatchers.IO, cancellable ([cancel]); no polling: it runs when the
+ *    home page has loaded.
  */
 @Singleton
 class PrefetchManager @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val titleRepository: TitleRepository,
-    private val cache: ResponseCache,
-    private val json: Json,
-    @ApplicationContext private val context: Context
+    private val connectivity: ConnectivityObserver,
+    private val adultFilter: AdultFilter,
+    @ApplicationScope private val appScope: CoroutineScope
 ) {
     companion object {
         private const val TAG = "PrefetchManager"
         private const val PREFS_NAME = "prefetch_prefs"
-        private const val KEY_COMPLETED_AT = "prefetch_completed_at"
-        private const val KEY_TITLE_COUNT = "prefetch_title_count"
-        private const val CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000L // 1 week
+        private const val KEY_LAST_RUN = "last_run_at"
+        const val MAX_TITLES = 60
+        const val CAST_PHOTOS_PER_TITLE = 6
+        const val INTERVAL_MS = 24L * 60 * 60 * 1000
+        private const val LOW_BATTERY_PERCENT = 20
+        private const val IMAGE_DECODE_PX = 300
     }
-    
-    data class PrefetchStatus(
-        val totalTitles: Int = 0,
-        val cachedTitles: Int = 0,
-        val totalImages: Int = 0,
-        val cachedImages: Int = 0,
-        val isRunning: Boolean = false,
-        val waitingForWifi: Boolean = false
-    ) {
-        val progress: String
-            get() = when {
-                totalTitles == 0 -> ""
-                waitingForWifi -> "Waiting for WiFi to cache $totalTitles titles…"
-                isRunning && cachedTitles < totalTitles -> "Caching $cachedTitles/$totalTitles titles…"
-                isRunning -> "Caching images ($cachedImages/$totalImages)…"
-                cachedTitles >= totalTitles -> "All $totalTitles titles cached ✓"
-                else -> "$cachedTitles/$totalTitles titles cached"
-            }
-    }
-    
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    
-    private val _status = MutableStateFlow(PrefetchStatus())
-    val status: StateFlow<PrefetchStatus> = _status.asStateFlow()
-    
-    private val imageLoader: ImageLoader get() = context.imageLoader
-    
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private var prefetchJob: Job? = null
-    private var pendingTitleIds: List<Long>? = null  // stored when waiting for WiFi
-    
-    init {
-        if (isPrefetchValid()) {
-            val count = prefs.getInt(KEY_TITLE_COUNT, 0)
-            _status.value = PrefetchStatus(totalTitles = count, cachedTitles = count)
-        }
-        
-        // Listen for WiFi connectivity changes
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
-        cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                Log.d(TAG, "WiFi connected")
-                pendingTitleIds?.let { ids ->
-                    Log.d(TAG, "Resuming prefetch for ${ids.size} titles")
-                    startPrefetch(ids)
-                }
-            }
-            override fun onLost(network: Network) {
-                Log.d(TAG, "WiFi lost")
-                if (prefetchJob?.isActive == true) {
-                    Log.d(TAG, "Pausing prefetch")
-                    prefetchJob?.cancel()
-                    _status.value = _status.value.copy(isRunning = false, waitingForWifi = true)
-                }
-            }
-        })
-    }
-    
-    fun registerTitleIds(ids: List<Long>) {
-        if (isPrefetchValid()) return
-        if (prefetchJob?.isActive == true) return
-        
-        val distinctIds = ids.distinct()
-        pendingTitleIds = distinctIds
-        
-        if (!isOnWifi()) {
-            Log.d(TAG, "Not on WiFi — will start when WiFi connects")
-            _status.value = PrefetchStatus(totalTitles = distinctIds.size, waitingForWifi = true)
-            return
-        }
-        startPrefetch(distinctIds)
-    }
-    
-    /** Check if prefetch was completed recently AND cache data still exists */
-    private fun isPrefetchValid(): Boolean {
-        val completedAt = prefs.getLong(KEY_COMPLETED_AT, 0L)
-        if (completedAt == 0L || System.currentTimeMillis() - completedAt >= CACHE_MAX_AGE_MS) return false
-        // Verify cache directory still has files (user might have cleared cache)
-        val cacheDir = java.io.File(context.cacheDir, "api_cache")
-        return cacheDir.exists() && (cacheDir.listFiles()?.size ?: 0) > 0
-    }
-    
-    private fun isOnWifi(): Boolean {
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }
-    
-    private fun startPrefetch(titleIds: List<Long>) {
-        prefetchJob?.cancel()
-        prefetchJob = scope.launch {
-            _status.value = PrefetchStatus(totalTitles = titleIds.size, isRunning = true)
-            val jsonSemaphore = Semaphore(3)
-            val imageUrls = mutableListOf<String>()
-            var cached = 0
-            
+
+    data class Status(
+        val running: Boolean = false,
+        val titlesDone: Int = 0,
+        val titlesTotal: Int = 0,
+        /** When the last run started (epoch ms), 0 = never. */
+        val lastRunAt: Long = 0L
+    )
+
+    private val _status = MutableStateFlow(Status())
+    val status: StateFlow<Status> = _status.asStateFlow()
+
+    private var job: Job? = null
+
+    /** The home page loaded fresh from the site: maybe save its first titles (see the class comment). */
+    fun onHomeLoaded(titleIds: List<Long>) {
+        if (job?.isActive == true) return
+        job = appScope.launch(Dispatchers.IO) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val lastRun = prefs.getLong(KEY_LAST_RUN, 0L)
+            if (now - lastRun in 0 until INTERVAL_MS) return@launch
+            if (!allowedNow()) return@launch
+            adultFilter.ensureLoaded()
+            val ids = titleIds.asSequence().distinct().filterNot(adultFilter::isBlocked).take(MAX_TITLES).toList()
+            if (ids.isEmpty()) return@launch
+            prefs.edit().putLong(KEY_LAST_RUN, now).apply()
+            _status.value = Status(running = true, titlesTotal = ids.size, lastRunAt = now)
             try {
-                // ── Phase 0: Prefetch providers.json ──
-                try {
-                    titleRepository.getProviders()
-                    Log.d(TAG, "Providers.json prefetched")
-                } catch (_: Exception) { }
-                
-                // ── Phase 1: Fetch title detail JSON (3 concurrent) ──
-                titleIds.map { titleId ->
-                    async {
-                        jsonSemaphore.withPermit {
+                for (id in ids) {
+                    ensureActive()
+                    if (!allowedNow()) break
+                    val detail = titleRepository.prefetchTitle(id, freshForMs = INTERVAL_MS)
+                    if (detail != null) {
+                        for (url in smallImagesOf(detail)) {
                             ensureActive()
-                            try {
-                                val detail: TitleDetail? = if (cache.has("title_$titleId")) {
-                                    try {
-                                        val raw = cache.get("title_$titleId", ignoreExpiry = true)
-                                        raw?.let { json.decodeFromString<TitleDetail>(it) }
-                                    } catch (_: Exception) { null }
-                                } else {
-                                    titleRepository.getTitleDetail(titleId).getOrNull()
-                                }
-                                synchronized(this@PrefetchManager) {
-                                    cached++
-                                    detail?.let { extractImageUrls(it, imageUrls) }
-                                }
-                                _status.value = _status.value.copy(cachedTitles = cached)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Failed to prefetch title $titleId", e)
-                                synchronized(this@PrefetchManager) { cached++ }
-                                _status.value = _status.value.copy(cachedTitles = cached)
-                            }
+                            if (!allowedNow()) break
+                            saveImage(url)
                         }
                     }
-                }.awaitAll()
-                
-                Log.d(TAG, "Title JSON done: $cached/${titleIds.size}. Found ${imageUrls.size} images.")
-                
-                // ── Phase 2: Download images to disk (3 concurrent) ──
-                val uniqueUrls = imageUrls.distinct()
-                _status.value = _status.value.copy(totalImages = uniqueUrls.size)
-                val imgSemaphore = Semaphore(3)
-                var imgCached = 0
-                
-                uniqueUrls.map { url ->
-                    async {
-                        imgSemaphore.withPermit {
-                            ensureActive()
-                            try {
-                                val request = ImageRequest.Builder(context)
-                                    .data(url)
-                                    .size(400, 600)
-                                    .memoryCachePolicy(CachePolicy.DISABLED)
-                                    .build()
-                                imageLoader.execute(request)
-                            } catch (_: Exception) { }
-                            synchronized(this@PrefetchManager) { imgCached++ }
-                            if (imgCached % 25 == 0 || imgCached == uniqueUrls.size) {
-                                _status.value = _status.value.copy(cachedImages = imgCached)
-                            }
-                        }
-                    }
-                }.awaitAll()
-                
-                _status.value = _status.value.copy(cachedImages = imgCached, isRunning = false)
-                pendingTitleIds = null
-                Log.d(TAG, "Prefetch complete: ${titleIds.size} titles, $imgCached/${uniqueUrls.size} images")
-                
-                prefs.edit()
-                    .putLong(KEY_COMPLETED_AT, System.currentTimeMillis())
-                    .putInt(KEY_TITLE_COUNT, titleIds.size)
-                    .apply()
-                    
-            } catch (e: CancellationException) {
-                Log.d(TAG, "Prefetch cancelled (WiFi lost)")
-                // pendingTitleIds stays set — will resume when WiFi returns
-            } catch (e: Exception) {
-                Log.e(TAG, "Prefetch failed", e)
-                _status.value = _status.value.copy(isRunning = false)
+                    _status.update { it.copy(titlesDone = it.titlesDone + 1) }
+                }
+            } finally {
+                _status.update { it.copy(running = false) }
+                Log.d(TAG, "Prefetch finished: ${_status.value.titlesDone}/${ids.size} titles")
             }
         }
     }
-    
-    private fun extractImageUrls(detail: TitleDetail, out: MutableList<String>) {
-        // Only cache images for THIS title's detail page (poster, backdrop, cast)
-        // Skip rec/sim/collection posters — those titles aren't cached so they're useless offline
-        detail.data?.posterPath?.let { out.add(it) }
-        detail.data?.posterPathSmall?.let { out.add(it) }
-        detail.data?.backdropPath?.let { out.add(it) }
-        detail.data?.backdropPathSmall?.let { out.add(it) }
-        detail.princ?.forEach { cast ->
-            cast.profilePathSmall?.let { out.add(it) }
-            cast.profilePath?.let { out.add(it) }
-        }
+
+    /** Stop a run in progress. */
+    fun cancel() {
+        job?.cancel()
+    }
+
+    private fun smallImagesOf(detail: TitleDetail): List<String> = buildList {
+        detail.data?.posterUrl?.let(::add)
+        detail.data?.backdropUrl?.let(::add)
+        detail.princ.orEmpty().asSequence().mapNotNull { it.profileUrl }.take(CAST_PHOTOS_PER_TITLE).forEach(::add)
+    }.distinct()
+
+    private suspend fun saveImage(url: String) {
+        val request = ImageRequest.Builder(context)
+            .data(url)
+            .size(IMAGE_DECODE_PX)
+            .memoryCachePolicy(CachePolicy.DISABLED)
+            .build()
+        context.imageLoader.execute(request)    // failures are just not saved
+    }
+
+    /** Unmetered working network, no Data Saver, no Battery Saver, battery not low. */
+    private fun allowedNow(): Boolean {
+        if (!connectivity.isUnmetered()) return false
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        if (cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED) return false
+        if (context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) return false
+        val battery = context.getSystemService(BatteryManager::class.java) ?: return true
+        val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        return battery.isCharging || level !in 0..LOW_BATTERY_PERCENT
     }
 }

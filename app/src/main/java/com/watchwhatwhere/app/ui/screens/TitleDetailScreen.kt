@@ -45,7 +45,9 @@ import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.watchwhatwhere.app.data.model.*
+import com.watchwhatwhere.app.data.repository.NotAvailableReason
 import com.watchwhatwhere.app.data.repository.ProfileRepository
+import com.watchwhatwhere.app.data.repository.Resource
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.ui.components.ErrorScreen
 import com.watchwhatwhere.app.ui.components.getErrorMessage
@@ -54,9 +56,11 @@ import com.watchwhatwhere.app.ui.components.TitleCarousel
 import com.watchwhatwhere.app.ui.components.openWatchUrl
 import com.watchwhatwhere.app.ui.theme.CardBackground
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -64,7 +68,13 @@ data class TitleDetailUiState(
     val isLoading: Boolean = true,
     val detail: TitleDetail? = null,
     val selectedSeason: Int = 1,
-    val error: Throwable? = null
+    val error: Throwable? = null,
+    /** Hidden/removed on the site, or adult: show "This title isn't available" (error stays null). */
+    val notAvailable: NotAvailableReason? = null,
+    /** The page shown is the copy saved on this phone (epoch ms it was saved); null = fresh. */
+    val savedAt: Long? = null,
+    /** The fresh copy couldn't be loaded (offline when it is an IOException): the saved copy stays. */
+    val refreshError: Throwable? = null
 )
 
 data class TagState(
@@ -111,24 +121,44 @@ class TitleDetailViewModel @Inject constructor(
     val tagState: StateFlow<TagState> = _tagState.asStateFlow()
     
     private var currentTitleId: Long = 0
+    private var loadJob: Job? = null
     
-    fun load(titleId: Long) {
+    /**
+     * Load a title: the saved copy at once, then the fresh one. Coming back to the same title
+     * keeps what is shown (no reload, no jump to the top) unless it failed or [force] is set.
+     */
+    fun load(titleId: Long, force: Boolean = false) {
+        val state = _uiState.value
+        if (!force && titleId == currentTitleId &&
+            (loadJob?.isActive == true || state.detail != null || state.notAvailable != null)
+        ) return
+        if (titleId != currentTitleId) _uiState.value = TitleDetailUiState(isLoading = true)
         currentTitleId = titleId
-        viewModelScope.launch {
-            _uiState.value = TitleDetailUiState(isLoading = true)
-            repository.getTitleDetail(titleId)
-                .onSuccess { detail ->
-                    _uiState.value = TitleDetailUiState(
-                        isLoading = false,
-                        detail = detail
-                    )
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            repository.title(titleId).collect { result ->
+                when (result) {
+                    Resource.Loading -> _uiState.update {
+                        if (it.detail != null && force) it else TitleDetailUiState(isLoading = true)
+                    }
+                    is Resource.Data -> _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            detail = result.value,
+                            error = null,
+                            notAvailable = null,
+                            savedAt = result.savedAt,
+                            refreshError = result.refreshError
+                        )
+                    }
+                    is Resource.NotAvailable -> _uiState.value =
+                        TitleDetailUiState(isLoading = false, notAvailable = result.reason)
+                    is Resource.Failed -> _uiState.update {
+                        if (it.detail != null) it.copy(isLoading = false, refreshError = result.error)
+                        else TitleDetailUiState(isLoading = false, error = result.error)
+                    }
                 }
-                .onFailure { e ->
-                    _uiState.value = TitleDetailUiState(
-                        isLoading = false,
-                        error = e
-                    )
-                }
+            }
         }
         loadTags(titleId)
     }
@@ -220,36 +250,14 @@ class TitleDetailViewModel @Inject constructor(
         }
     }
     
+    /**
+     * Share: the site adds the title to the account's default share list (creating "My Shares"
+     * when there is none). A refusal (e.g. the 10-list cap) leaves the state as it was.
+     */
     fun addToShareList() {
         viewModelScope.launch {
-            var listId = profileRepository.getDefaultShareListId()
-            
-            // Auto-create a default share list if none is set
-            if (listId == null) {
-                profileRepository.createList("My Share List", "public").fold(
-                    onSuccess = {
-                        // Re-fetch lists to find the newly created one
-                        profileRepository.getUserLists().fold(
-                            onSuccess = { lists ->
-                                val newList = lists.lastOrNull()
-                                if (newList != null) {
-                                    profileRepository.setDefaultShareList(newList.id)
-                                    listId = newList.id
-                                }
-                            },
-                            onFailure = { return@launch }
-                        )
-                    },
-                    onFailure = { return@launch }
-                )
-            }
-            
-            if (listId != null) {
-                profileRepository.addToList(listId!!, currentTitleId.toString()).fold(
-                    onSuccess = { _tagState.value = _tagState.value.copy(isShared = true) },
-                    onFailure = { /* silently fail */ }
-                )
-            }
+            profileRepository.shareTitle(currentTitleId.toString())
+                .onSuccess { _tagState.value = _tagState.value.copy(isShared = true) }
         }
     }
     
@@ -260,7 +268,7 @@ class TitleDetailViewModel @Inject constructor(
     fun submitReview(content: String) {
         viewModelScope.launch {
             profileRepository.submitReview(currentTitleId.toString(), content).onSuccess {
-                load(currentTitleId) // Reload to show new review
+                load(currentTitleId, force = true) // Reload to show new review
             }
         }
     }
@@ -272,7 +280,7 @@ class TitleDetailViewModel @Inject constructor(
     fun deleteReview() {
         viewModelScope.launch {
             profileRepository.deleteReview(currentTitleId.toString()).onSuccess {
-                load(currentTitleId)
+                load(currentTitleId, force = true)
             }
         }
     }

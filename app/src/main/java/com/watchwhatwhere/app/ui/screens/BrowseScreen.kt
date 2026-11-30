@@ -19,6 +19,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.watchwhatwhere.app.data.model.TitleItem
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
+import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.ui.components.ErrorScreen
 import com.watchwhatwhere.app.ui.components.getErrorMessage
@@ -27,6 +28,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -36,10 +38,15 @@ data class BrowseUiState(
     val genres: List<String> = emptyList(),
     val selectedGenre: String? = null,
     val isLoadingMore: Boolean = false,
-    val isLoadingEarlier: Boolean = false,
     val canLoadMore: Boolean = true,
-    val canLoadEarlier: Boolean = false,
-    val error: Throwable? = null
+    /** The first page failed: nothing to show (full-screen error; Retry = [BrowseViewModel.retry]). */
+    val error: Throwable? = null,
+    /** A later page failed: keep the list and offer Retry at its end ([BrowseViewModel.retry]). */
+    val loadMoreError: Throwable? = null,
+    /** Loaded and there are no titles (e.g. a genre with none for this type): not an error. */
+    val isEmpty: Boolean = false,
+    /** Some pages are copies saved on this phone (offline): when the oldest was saved. */
+    val savedAt: Long? = null
 )
 
 @HiltViewModel
@@ -51,23 +58,35 @@ class BrowseViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(BrowseUiState())
     val uiState: StateFlow<BrowseUiState> = _uiState.asStateFlow()
     
-    private var currentType = ""
-    private var currentOffset = 0
-    
-    /** The offset of the first item in our current window of titles */
-    private var windowStartOffset = 0
+    private var currentType: String? = null
+
+    /** Pages of the current type and genre (cancelled and restarted when either changes). */
+    private val paginator = Paginator<TitleItem, Long>(viewModelScope, keyOf = { it.id })
     
     /** Saved scroll position for restoration on back navigation */
     var savedFirstVisibleItemIndex = 0
         private set
     var savedFirstVisibleItemScrollOffset = 0
         private set
-    
-    /** Whether we've already loaded data for the current type */
-    private var hasLoaded = false
-    
-    private val pageSize: Int
-        get() = configRepository.config.value?.api?.paginationSize ?: 100
+
+    init {
+        viewModelScope.launch {
+            paginator.state.collect { page ->
+                _uiState.update {
+                    it.copy(
+                        isLoading = page.isLoadingFirstPage || (!page.loaded && page.error == null),
+                        titles = page.items,
+                        isLoadingMore = page.isLoadingMore,
+                        canLoadMore = page.canLoadMore,
+                        error = page.firstPageError,
+                        loadMoreError = page.loadMoreError,
+                        isEmpty = page.isEmpty,
+                        savedAt = page.savedAt
+                    )
+                }
+            }
+        }
+    }
     
     fun saveScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
         savedFirstVisibleItemIndex = firstVisibleItemIndex
@@ -75,124 +94,38 @@ class BrowseViewModel @Inject constructor(
     }
     
     /**
-     * Load the initial page of data for a type.
-     * If already loaded for this type (back navigation), skip.
+     * Show a type. Back navigation to the same type keeps the list (and scroll position); after
+     * an error it loads the failed page again.
      */
     fun load(type: String) {
-        if (hasLoaded && type == currentType) return
-        
+        if (type == currentType) {
+            if (_uiState.value.error != null || _uiState.value.loadMoreError != null) paginator.retry()
+            return
+        }
         currentType = type
-        currentOffset = 0
-        windowStartOffset = 0
-        hasLoaded = true
         savedFirstVisibleItemIndex = 0
         savedFirstVisibleItemScrollOffset = 0
-        
-        viewModelScope.launch {
-            _uiState.value = BrowseUiState(isLoading = true)
-            
-            // Load genres from mobileconfig
-            val genres = configRepository.config.value?.content?.genres ?: emptyList()
-            _uiState.value = _uiState.value.copy(genres = genres)
-            
-            // Load titles
-            repository.getTypes(type)
-                .onSuccess { titles ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        titles = titles,
-                        canLoadMore = titles.size >= pageSize,
-                        canLoadEarlier = false
-                    )
-                }
-                .onFailure { e ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        error = e
-                    )
-                }
+        _uiState.update {
+            it.copy(genres = configRepository.config.value?.content?.genres ?: emptyList(), selectedGenre = null)
         }
+        paginator.restart { page -> repository.typePage(type, null, page) }
     }
     
     fun selectGenre(genre: String?) {
-        currentOffset = 0
-        windowStartOffset = 0
+        val type = currentType ?: return
         savedFirstVisibleItemIndex = 0
         savedFirstVisibleItemScrollOffset = 0
-        _uiState.value = _uiState.value.copy(
-            selectedGenre = genre,
-            isLoading = true,
-            error = null,
-            titles = emptyList()
-        )
-        viewModelScope.launch {
-            repository.getTypes(currentType, genre = genre)
-                .onSuccess { titles ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        titles = titles,
-                        canLoadMore = titles.size >= pageSize,
-                        canLoadEarlier = false
-                    )
-                }
-                .onFailure { e ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        error = e
-                    )
-                }
-        }
+        _uiState.update { it.copy(selectedGenre = genre) }
+        paginator.restart { page -> repository.typePage(type, genre, page) }
     }
     
     fun loadMore() {
-        if (_uiState.value.isLoadingMore || !_uiState.value.canLoadMore) return
-        currentOffset += pageSize
-        _uiState.value = _uiState.value.copy(isLoadingMore = true)
-        viewModelScope.launch {
-            repository.getTypes(currentType, genre = _uiState.value.selectedGenre, offset = currentOffset)
-                .onSuccess { titles ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoadingMore = false,
-                        titles = _uiState.value.titles + titles,
-                        canLoadMore = titles.size >= pageSize
-                    )
-                }
-                .onFailure {
-                    _uiState.value = _uiState.value.copy(
-                        isLoadingMore = false,
-                        canLoadMore = false
-                    )
-                }
-        }
+        paginator.loadMore()
     }
-    
-    /**
-     * Load earlier pages when the user scrolls up near the top of the current window.
-     * Prepends one page before the current windowStartOffset.
-     */
-    fun loadEarlier() {
-        if (_uiState.value.isLoadingEarlier || !_uiState.value.canLoadEarlier || windowStartOffset <= 0) return
-        
-        val earlierOffset = (windowStartOffset - pageSize).coerceAtLeast(0)
-        _uiState.value = _uiState.value.copy(isLoadingEarlier = true)
-        viewModelScope.launch {
-            repository.getTypes(currentType, genre = _uiState.value.selectedGenre, offset = earlierOffset)
-                .onSuccess { titles ->
-                    windowStartOffset = earlierOffset
-                    _uiState.value = _uiState.value.copy(
-                        isLoadingEarlier = false,
-                        titles = titles + _uiState.value.titles,
-                        canLoadEarlier = earlierOffset > 0
-                    )
-                    // Adjust saved scroll position by the number of prepended items
-                    savedFirstVisibleItemIndex += titles.size
-                }
-                .onFailure {
-                    _uiState.value = _uiState.value.copy(
-                        isLoadingEarlier = false
-                    )
-                }
-        }
+
+    /** Load the page that failed again. */
+    fun retry() {
+        paginator.retry()
     }
     
     fun getDisplayType(type: String): String {
@@ -248,16 +181,6 @@ fun BrowseScreen(
             .collect { lastIndex ->
                 if (lastIndex != null && lastIndex >= uiState.titles.size - 6 && uiState.canLoadMore) {
                     viewModel.loadMore()
-                }
-            }
-    }
-    
-    // Load earlier pages when scrolling up near the top of the window
-    LaunchedEffect(gridState) {
-        snapshotFlow { gridState.firstVisibleItemIndex }
-            .collect { firstIndex ->
-                if (firstIndex < 6 && uiState.canLoadEarlier) {
-                    viewModel.loadEarlier()
                 }
             }
     }
@@ -321,7 +244,7 @@ fun BrowseScreen(
                 uiState.error != null -> {
                     ErrorScreen(
                         message = getErrorMessage(uiState.error!!),
-                        onRetry = { viewModel.load(type) }
+                        onRetry = { viewModel.retry() }
                     )
                 }
                 else -> {

@@ -2,248 +2,320 @@ package com.watchwhatwhere.app.data.repository
 
 import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
 import com.watchwhatwhere.app.data.cache.ResponseCache
-import com.watchwhatwhere.app.data.model.*
-import kotlinx.serialization.encodeToString
+import com.watchwhatwhere.app.data.model.ArtistDetail
+import com.watchwhatwhere.app.data.model.ArtistSearchResult
+import com.watchwhatwhere.app.data.model.HomeResponse
+import com.watchwhatwhere.app.data.model.Provider
+import com.watchwhatwhere.app.data.model.SearchResult
+import com.watchwhatwhere.app.data.model.TitleDetail
+import com.watchwhatwhere.app.data.model.TitleItem
+import com.watchwhatwhere.app.di.ApplicationScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import okhttp3.ResponseBody
+import retrofit2.HttpException
+import retrofit2.Response
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Outcome of a search. */
+sealed interface SearchOutcome {
+    /**
+     * [titles] (adult ones left out) and [artists] are separate: an artist id opens the artist
+     * screen, never a title. [incomplete] = the site ran out of time and returned only part of
+     * the matches (say "results may be incomplete").
+     */
+    data class Results(
+        val titles: List<TitleItem>,
+        val artists: List<ArtistSearchResult>,
+        val incomplete: Boolean = false
+    ) : SearchOutcome {
+        val isEmpty: Boolean get() = titles.isEmpty() && artists.isEmpty()
+    }
+
+    /** Too many searches from this connection (30 a minute): "wait a minute and try again". */
+    data object RateLimited : SearchOutcome
+
+    data class Failed(val error: Throwable) : SearchOutcome
+}
+
+/**
+ * Public data of the site (home, lists, titles, artists, search, streaming services) plus the
+ * user's streaming-service preferences.
+ *
+ * Every public screen uses the same pattern: a [Flow] of [Resource] that shows the copy saved on
+ * the phone at once and then the fresh one (see [CachedLoader]); lists are read page by page
+ * with a [Paginator] built on [typePage], [providerPage] and [prodCompanyPage]. Adult titles are
+ * left out everywhere ([AdultFilter]) and hidden/removed titles and artists come back as
+ * [Resource.NotAvailable] (their saved copy is deleted).
+ */
 @Singleton
 class TitleRepository @Inject constructor(
     private val api: WatchWhatWhereApi,
     private val cache: ResponseCache,
-    private val json: Json
+    private val json: Json,
+    private val adultFilter: AdultFilter,
+    private val configRepository: MobileConfigRepository,
+    @ApplicationScope private val appScope: CoroutineScope
 ) {
+    private val loader = CachedLoader(cache)
+
+    /** Titles per list block on the site (mobileconfig api.paginationSize). */
+    val pageSize: Int
+        get() = configRepository.config.value?.api?.paginationSize?.takeIf { it > 0 } ?: DEFAULT_PAGE_SIZE
+
+    // ── Home ────────────────────────────────────────────────────────────────
+
+    /** Home rows. Also refreshes the adult blocklist in the background when it is a day old. */
+    fun home(): Flow<Resource<HomeResponse>> = loader.load(
+        key = "home",
+        fetch = { api.getHome() },
+        parse = { Parsed.Ok(json.decodeFromString(HomeResponse.serializer(), it)) },
+        present = { home ->
+            adultFilter.ensureLoaded()
+            Parsed.Ok(home.mapRows(adultFilter::filterTitles))
+        }
+    ).onStart { refreshAdultFilterInBackground() }
+
+    // ── Title and artist pages ─────────────────────────────────────────────
+
     /**
-     * Get homepage content
+     * A title page. Adult titles (Adult genre, or in the site's Adult lists) and titles hidden on
+     * the site are [Resource.NotAvailable]; recommendations, similar titles and collections have
+     * adult titles left out.
      */
-    suspend fun getHome(): Result<HomeResponse> {
-        val cacheKey = "home"
-        
-        return try {
-            val response = api.getHome()
-            // Cache successful response
-            cache.put(cacheKey, json.encodeToString(response))
-            Result.success(response)
-        } catch (e: Exception) {
-            android.util.Log.e("TitleRepository", "getHome failed", e)
-            // Try to get from cache
-            val cached = cache.get(cacheKey, ignoreExpiry = true)
-            if (cached != null) {
-                try {
-                    Result.success(json.decodeFromString<HomeResponse>(cached))
-                } catch (e2: Exception) {
-                    Result.failure(e)
+    fun title(titleId: Long): Flow<Resource<TitleDetail>> = loader.load(
+        key = titleKey(titleId),
+        fetch = { api.getTitleDetail(titleId.toString()) },
+        parse = { body -> parseItem(body) { json.decodeFromJsonElement(TitleDetail.serializer(), it) } },
+        present = { detail -> presentTitle(titleId, detail) }
+    )
+
+    /** An artist page, with adult titles left out of the filmography. */
+    fun artist(artistId: Long): Flow<Resource<ArtistDetail>> = loader.load(
+        key = "artist_$artistId",
+        fetch = { api.getArtist(artistId.toString()) },
+        parse = { body -> parseItem(body) { json.decodeFromJsonElement(ArtistDetail.serializer(), it) } },
+        present = { artist ->
+            adultFilter.ensureLoaded()
+            Parsed.Ok(adultFilter.clean(artist))
+        }
+    )
+
+    /**
+     * For the background prefetch: make sure a saved copy of this title exists that is less than
+     * [freshForMs] old, fetching it if needed. Returns the title, or null (offline, gone, adult).
+     */
+    suspend fun prefetchTitle(titleId: Long, freshForMs: Long): TitleDetail? {
+        val entry = cache.get(titleKey(titleId))
+        if (entry != null && System.currentTimeMillis() - entry.savedAt in 0 until freshForMs) {
+            val saved = try {
+                parseItem(entry.text) { json.decodeFromJsonElement(TitleDetail.serializer(), it) }
+            } catch (e: Exception) {
+                null
+            }
+            if (saved is Parsed.Ok) {
+                return when (val shown = presentTitle(titleId, saved.value)) {
+                    is Parsed.Ok -> shown.value
+                    is Parsed.Gone -> null
                 }
-            } else {
-                Result.failure(e)
             }
         }
+        return when (val last = title(titleId).last()) {
+            is Resource.Data -> last.value.takeIf { last.refreshError == null }
+            else -> null
+        }
     }
-    
-    /**
-     * Browse titles by type with optional genre and offset.
-     * Uses separate API methods for different URL patterns:
-     *   /jsonc/type/{type}
-     *   /jsonc/type/{type}/{genre}
-     *   /jsonc/type/{type}/{genre}/{offset}
-     */
-    suspend fun getTypes(
-        type: String,
-        genre: String? = null,
-        offset: Int? = null
-    ): Result<List<TitleItem>> {
-        val cacheKey = "types_${type}_${genre}_$offset"
-        
-        return try {
-            val response = when {
-                genre != null && offset != null -> api.getTypesWithGenreAndOffset(type, genre, offset)
-                genre != null -> api.getTypesWithGenre(type, genre)
-                offset != null -> api.getTypesWithOffset(type, offset)
+
+    // ── Lists, page by page (page 0, 1, 2... of [pageSize] titles) ─────────
+
+    /** A page of a type list (movie, tvSeries, trend, free...), optionally in one genre. */
+    fun typePage(type: String, genre: String?, pageIndex: Int): Flow<Resource<PageOf<TitleItem>>> {
+        val g = genre?.takeIf { it.isNotBlank() }
+        if (isAdultGenre(g)) return endOfList()
+        val offset = pageIndex * pageSize
+        return listPage("type_${type}_${g.orEmpty()}_$offset") {
+            when {
+                g != null && offset > 0 -> api.getTypesWithGenreAndOffset(type, g, offset)
+                g != null -> api.getTypesWithGenre(type, g)
+                offset > 0 -> api.getTypesWithOffset(type, offset)
                 else -> api.getTypes(type)
             }
-            val items = response.map { it.data }
-            cache.put(cacheKey, json.encodeToString(items))
-            Result.success(items)
-        } catch (e: Exception) {
-            android.util.Log.e("TitleRepository", "getTypes failed for $type", e)
-            val cached = cache.get(cacheKey, ignoreExpiry = true)
-            if (cached != null) {
-                try {
-                    Result.success(json.decodeFromString<List<TitleItem>>(cached))
-                } catch (e2: Exception) {
-                    Result.failure(e)
-                }
-            } else {
-                Result.failure(e)
+        }
+    }
+
+    /** A page of the titles on a streaming service, optionally in one genre. */
+    fun providerPage(source: String, genre: String?, pageIndex: Int): Flow<Resource<PageOf<TitleItem>>> {
+        val g = genre?.takeIf { it.isNotBlank() }
+        if (isAdultGenre(g)) return endOfList()
+        val offset = pageIndex * pageSize
+        return listPage("prov_${source}_${g.orEmpty()}_$offset") {
+            when {
+                g != null && offset > 0 -> api.getProviderTitlesWithOffset(source, g, offset)
+                g != null -> api.getProviderTitlesWithGenre(source, g)
+                offset > 0 -> api.getProviderTitlesWithOffsetOnly(source, offset)
+                else -> api.getProviderTitles(source)
             }
         }
     }
-    
-    /**
-     * Browse titles by production company.
-     * /jsonc/prod/{companyId}/{offset?}
-     */
-    suspend fun getProdCompanyTitles(
-        companyId: Long,
-        offset: Int? = null
-    ): Result<List<TitleItem>> {
-        val cacheKey = "prod_${companyId}_$offset"
-        return try {
-            val response = if (offset != null && offset > 0) {
-                api.getProdCompanyTitlesWithOffset(companyId, offset)
-            } else {
-                api.getProdCompanyTitles(companyId)
-            }
-            val items = response.map { it.data }
-            cache.put(cacheKey, json.encodeToString(items))
-            Result.success(items)
-        } catch (e: Exception) {
-            android.util.Log.e("TitleRepository", "getProdCompanyTitles failed for $companyId", e)
-            val cached = cache.get(cacheKey, ignoreExpiry = true)
-            if (cached != null) {
-                try {
-                    Result.success(json.decodeFromString<List<TitleItem>>(cached))
-                } catch (e2: Exception) {
-                    Result.failure(e)
-                }
-            } else {
-                Result.failure(e)
-            }
+
+    /** A page of a production company's titles. */
+    fun prodCompanyPage(companyId: Long, pageIndex: Int): Flow<Resource<PageOf<TitleItem>>> {
+        val offset = pageIndex * pageSize
+        return listPage("prod_${companyId}_$offset") {
+            if (offset > 0) api.getProdCompanyTitlesWithOffset(companyId, offset) else api.getProdCompanyTitles(companyId)
         }
     }
-    
-    /**
-     * Get available genres for a type — now served from the static list in mobileconfig.
-     * Kept for backward compat; BrowseScreen may still call this but should migrate to config.
-     */
-    suspend fun getGenres(type: String): Result<List<String>> {
-        // Genres are now in mobileconfig.json → content.genres
-        // Return empty to signal callers to use the config
-        return Result.success(emptyList())
-    }
-    
-    /**
-     * Search titles - not cached as searches are dynamic
-     */
-    suspend fun search(query: String): Result<List<TitleItem>> = runCatching {
-        api.search(query = query).map { it.toTitleItem() }
-    }
-    
-    /**
-     * Get title details
-     */
-    suspend fun getTitleDetail(titleId: Long): Result<TitleDetail> {
-        val cacheKey = "title_$titleId"
-        
-        return try {
-            val response = api.getTitleDetail(titleId = titleId.toString())
-            cache.put(cacheKey, json.encodeToString(response))
-            Result.success(response)
-        } catch (e: Exception) {
-            android.util.Log.e("TitleRepository", "getTitleDetail failed for $titleId", e)
-            val cached = cache.get(cacheKey, ignoreExpiry = true)
-            if (cached != null) {
-                try {
-                    Result.success(json.decodeFromString<TitleDetail>(cached))
-                } catch (e2: Exception) {
-                    Result.failure(e)
-                }
-            } else {
-                Result.failure(e)
+
+    // ── Search ──────────────────────────────────────────────────────────────
+
+    /** Search titles and artists (GET /jsonc/search?q=). */
+    suspend fun search(query: String): SearchOutcome = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext SearchOutcome.Results(emptyList(), emptyList())
+        try {
+            val response = api.search(q)
+            if (response.code() == 429) {
+                response.errorBody()?.close()
+                return@withContext SearchOutcome.RateLimited
             }
+            if (!response.isSuccessful) {
+                response.errorBody()?.close()
+                throw HttpException(response)
+            }
+            // The site caches a search for a day, but only 5 minutes when it ran out of time.
+            val incomplete = response.headers()["Cache-Control"]?.contains("max-age=300") == true
+            val rows = when (val root = SiteJson.parse(response.body()?.use { it.string() }.orEmpty())) {
+                is JsonArray -> root
+                is JsonObject -> if (root.isEmpty()) JsonArray(emptyList())
+                    else throw UnexpectedResponseException("The site sent search results the app can't read.")
+                else -> throw UnexpectedResponseException("The site sent search results the app can't read.")
+            }
+            val results = rows.mapNotNull {
+                try {
+                    json.decodeFromJsonElement(SearchResult.serializer(), it)
+                } catch (e: SerializationException) {
+                    null
+                } catch (e: IllegalArgumentException) {
+                    null
+                }
+            }
+            adultFilter.ensureLoaded()
+            SearchOutcome.Results(
+                titles = adultFilter.filterTitles(results.filterNot { it.isArtist }.mapNotNull { it.toTitleItem() }),
+                artists = results.filter { it.isArtist }.mapNotNull { it.toArtistResult() },
+                incomplete = incomplete
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SearchOutcome.Failed(e)
         }
     }
-    
+
+    // ── Streaming services ─────────────────────────────────────────────────
+
     /**
-     * Get artist details
-     */
-    suspend fun getArtist(artistId: Long): Result<ArtistDetail> {
-        val cacheKey = "artist_$artistId"
-        
-        return try {
-            val response = api.getArtist(artistId = artistId.toString())
-            cache.put(cacheKey, json.encodeToString(response))
-            Result.success(response)
-        } catch (e: Exception) {
-            android.util.Log.e("TitleRepository", "getArtist failed for $artistId", e)
-            val cached = cache.get(cacheKey, ignoreExpiry = true)
-            if (cached != null) {
-                try {
-                    Result.success(json.decodeFromString<ArtistDetail>(cached))
-                } catch (e2: Exception) {
-                    Result.failure(e)
-                }
-            } else {
-                Result.failure(e)
-            }
-        }
-    }
-    
-    /**
-     * Get full list of streaming providers
+     * Every streaming service, from the configuration (content.providers: the same list as the
+     * Providers tab, with labels and small logos) instead of the old 1 MB providers.json, which
+     * had null costs and missed services.
      */
     suspend fun getProviders(): Result<List<Provider>> {
-        val cacheKey = "providers_list"
-        return try {
-            val providers = api.getProviders()
-            cache.put(cacheKey, json.encodeToString(providers))
-            Result.success(providers)
-        } catch (e: Exception) {
-            android.util.Log.e("TitleRepository", "getProviders failed", e)
-            val cached = cache.get(cacheKey, ignoreExpiry = true)
-            if (cached != null) {
-                try {
-                    Result.success(json.decodeFromString<List<Provider>>(cached))
-                } catch (e2: Exception) {
-                    Result.failure(e)
-                }
-            } else {
-                Result.failure(e)
-            }
+        configRepository.loadLocal()
+        val providers = configRepository.config.value?.content?.providers.orEmpty()
+        if (providers.isEmpty()) {
+            return Result.failure(UnexpectedResponseException("No streaming services are available right now."))
+        }
+        return Result.success(providers.map {
+            Provider(
+                source = it.source,
+                viewcost = it.viewcost.ifBlank { null },
+                logo = it.logo.ifBlank { null },
+                label = it.label.ifBlank { null }
+            )
+        })
+    }
+
+    /** Set a streaming-service preference ("prio" or "hide"); fails with the site's message when refused. */
+    suspend fun setProviderPref(source: String, status: String): Result<Unit> = resultOf {
+        SiteJson.actionReply(
+            api.postAction(mapOf("func" to "provpref", "do" to "put", "source" to source, "status" to status)).string()
+        )
+        Unit
+    }
+
+    /** Reset a streaming-service preference to the default. */
+    suspend fun deleteProviderPref(source: String): Result<Unit> = resultOf {
+        SiteJson.actionReply(api.postAction(mapOf("func" to "provpref", "do" to "del", "source" to source)).string())
+        Unit
+    }
+
+    /** The user's preferences: source -> "prio" | "hide" (empty when none). Never saved on the phone. */
+    suspend fun getProviderPrefs(): Result<Map<String, String>> = resultOf {
+        val root = SiteJson.actionReply(api.postAction(mapOf("func" to "provpref", "do" to "get")).string())
+        SiteJson.stringMap((root as? JsonObject)?.get("prefs"))
+    }
+
+    // ── internals ──────────────────────────────────────────────────────────
+
+    private fun titleKey(titleId: Long) = "title_$titleId"
+
+    private fun refreshAdultFilterInBackground() {
+        appScope.launch {
+            resultOf { adultFilter.refreshIfDue() }
         }
     }
-    
-    /**
-     * Set provider preference (prio or hide)
-     */
-    suspend fun setProviderPref(source: String, status: String): Result<Unit> = runCatching {
-        api.postAction(mapOf(
-            "func" to "provpref",
-            "do" to "put",
-            "source" to source,
-            "status" to status
-        ))
+
+    private suspend fun presentTitle(titleId: Long, detail: TitleDetail): Parsed<TitleDetail> {
+        adultFilter.ensureLoaded()
+        val adult = adultFilter.isAdult(detail)
+        adultFilter.recordDetail(titleId, adult)
+        return if (adult || adultFilter.isBlocked(titleId)) Parsed.Gone(NotAvailableReason.ADULT)
+        else Parsed.Ok(adultFilter.clean(detail))
     }
-    
-    /**
-     * Delete provider preference (reset to default)
-     */
-    suspend fun deleteProviderPref(source: String): Result<Unit> = runCatching {
-        api.postAction(mapOf(
-            "func" to "provpref",
-            "do" to "del",
-            "source" to source
-        ))
+
+    /** A title or artist body: the site's {"error":true} means hidden or removed. */
+    private fun <T> parseItem(body: String, decode: (JsonElement) -> T): Parsed<T> {
+        val root = SiteJson.parse(body)
+        return if (SiteJson.isErrorBody(root)) Parsed.Gone(NotAvailableReason.REMOVED) else Parsed.Ok(decode(root))
     }
-    
-    /**
-     * Get current user provider preferences from server.
-     * Returns map of source -> status ("prio" or "hide").
-     */
-    suspend fun getProviderPrefs(): Result<Map<String, String>> {
-        return try {
-            val response = api.postAction(mapOf(
-                "func" to "provpref",
-                "do" to "get"
-            ))
-            val bodyString = response.string()
-            val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-            val parsed = json.decodeFromString<ProviderPrefsResponse>(bodyString)
-            Result.success(parsed.prefs ?: emptyMap())
-        } catch (e: Exception) {
-            android.util.Log.e("TitleRepository", "getProviderPrefs failed", e)
-            Result.failure(e)
+
+    private fun listPage(
+        key: String,
+        fetch: suspend () -> Response<ResponseBody>
+    ): Flow<Resource<PageOf<TitleItem>>> = loader.load(
+        key = key,
+        fetch = fetch,
+        parse = { Parsed.Ok(SiteJson.parseTitleList(json, it)) },
+        notFound = Parsed.Ok(TitleList(emptyList(), 0)),     // no such list: empty, the end
+        present = { list ->
+            adultFilter.ensureLoaded()
+            Parsed.Ok(list)
         }
+    ).map { resource ->
+        // The end is an empty block ({} or []), never a short one: the site drops hidden titles
+        // from its blocks of 100. Adult titles are left out after counting.
+        resource.mapData { list -> PageOf(adultFilter.filterTitles(list.items), isLast = list.rawCount == 0) }
+    }
+
+    private fun isAdultGenre(genre: String?) = genre?.trim()?.equals(AdultFilter.ADULT_GENRE, ignoreCase = true) == true
+
+    private fun endOfList(): Flow<Resource<PageOf<TitleItem>>> =
+        flowOf(Resource.Data(PageOf(emptyList(), isLast = true)))
+
+    private companion object {
+        const val DEFAULT_PAGE_SIZE = 100
     }
 }

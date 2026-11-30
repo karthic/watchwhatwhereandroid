@@ -1,81 +1,157 @@
 package com.watchwhatwhere.app.data.cache
 
-import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okio.ByteString.Companion.encodeUtf8
 import java.io.File
-import javax.inject.Inject
-import javax.inject.Singleton
+import java.io.IOException
+import kotlin.random.Random
 
 /**
- * Simple file-based cache for API responses.
- * Since the API uses POST requests, HTTP caching doesn't work.
- * This cache stores JSON responses on disk with a 1-week expiration.
+ * Saved copies of the site's PUBLIC JSON (home, lists, titles, artists), so a page seen before
+ * opens instantly and still shows offline. Never use it for personal data (profile, lists,
+ * tags, preferences): those are not written to disk.
+ *
+ *  - One file per key, named by the SHA-256 of the key (no collisions between keys).
+ *  - Writes go to a temp file that is then renamed over the old one, so a reader or a killed
+ *    process never sees half a file.
+ *  - Bounded: past [maxBytes] the least recently used entries are deleted (reads count as use).
+ *  - Each entry remembers when it was saved ([Entry.savedAt]), so screens can say how old an
+ *    offline copy is.
+ *  - All disk work runs on [io].
  */
-@Singleton
-class ResponseCache @Inject constructor(
-    @ApplicationContext private val context: Context,
-    private val json: Json
+class ResponseCache(
+    private val dir: File,
+    private val maxBytes: Long = DEFAULT_MAX_BYTES,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** Old cache folders to delete once (the previous format used String.hashCode names). */
+    private val legacyDirs: List<File> = emptyList()
 ) {
-    private val cacheDir = File(context.cacheDir, "api_cache")
-    private val cacheMaxAgeMs = 7 * 24 * 60 * 60 * 1000L // 1 week
-    
-    init {
-        if (!cacheDir.exists()) {
-            cacheDir.mkdirs()
+    /** A saved copy: the server's [text] and when it was saved (epoch ms). */
+    data class Entry(val text: String, val savedAt: Long)
+
+    private val writeLock = Mutex()
+    private var knownSize: Long = -1L   // bytes on disk; -1 until first counted (guarded by writeLock)
+
+    suspend fun get(key: String): Entry? = withContext(io) {
+        val file = fileFor(key)
+        val raw = try {
+            file.readText()
+        } catch (e: IOException) {
+            return@withContext null     // not cached (or removed meanwhile)
         }
+        val entry = decode(raw)
+        if (entry == null) {
+            remove(key)
+        } else {
+            file.setLastModified(clock())   // least-recently-used order
+        }
+        entry
     }
-    
-    /**
-     * Get cached response if it exists.
-     * @param key Cache key
-     * @param ignoreExpiry If true, return cached data regardless of age (for offline mode).
-     *                     If false, only return if cache is less than 7 days old.
-     */
-    fun get(key: String, ignoreExpiry: Boolean = false): String? {
-        val file = File(cacheDir, key.hashCode().toString())
-        if (!file.exists()) return null
-        
-        // Check if cache is expired (only if we're not ignoring expiry)
-        if (!ignoreExpiry) {
-            val age = System.currentTimeMillis() - file.lastModified()
-            if (age > cacheMaxAgeMs) {
-                return null  // Don't delete - might need it if network fails
+
+    suspend fun put(key: String, text: String): Unit = withContext(io) {
+        writeLock.withLock {
+            ensureCounted()
+            val file = fileFor(key)
+            val oldSize = if (file.exists()) file.length() else 0L
+            val tmp = File(dir, file.name + "." + Random.nextLong().toULong().toString(16) + TMP_SUFFIX)
+            try {
+                tmp.writeText(HEADER + clock() + "\n" + text)
+                if (!tmp.renameTo(file)) {
+                    file.delete()
+                    if (!tmp.renameTo(file)) throw IOException("rename failed")
+                }
+                file.setLastModified(clock())
+                knownSize += file.length() - oldSize
+            } catch (e: IOException) {
+                tmp.delete()
+                return@withLock     // a cache that can't be written is just a cache miss later
+            }
+            if (knownSize > maxBytes) trim(keep = file)
+        }
+        Unit
+    }
+
+    suspend fun remove(key: String): Unit = withContext(io) {
+        writeLock.withLock {
+            val file = fileFor(key)
+            if (file.exists()) {
+                val size = file.length()
+                if (file.delete() && knownSize >= 0) {
+                    knownSize -= size
+                }
             }
         }
-        
-        return try {
-            file.readText()
-        } catch (e: Exception) {
-            null
+        Unit
+    }
+
+    suspend fun clear(): Unit = withContext(io) {
+        writeLock.withLock {
+            dir.listFiles()?.forEach { it.delete() }
+            knownSize = 0L
+        }
+        Unit
+    }
+
+    /** Bytes used on disk. */
+    suspend fun sizeBytes(): Long = withContext(io) {
+        writeLock.withLock {
+            ensureCounted()
+            knownSize
         }
     }
-    
-    /**
-     * Store response in cache
-     */
-    fun put(key: String, value: String) {
-        try {
-            val file = File(cacheDir, key.hashCode().toString())
-            file.writeText(value)
-        } catch (e: Exception) {
-            // Ignore cache write failures
+
+    // ── internals (writeLock held where noted) ─────────────────────────────
+
+    private fun fileFor(key: String) = File(dir, key.encodeUtf8().sha256().hex() + SUFFIX)
+
+    private fun decode(raw: String): Entry? {
+        if (!raw.startsWith(HEADER)) return null
+        val end = raw.indexOf('\n')
+        if (end < 0) return null
+        val savedAt = raw.substring(HEADER.length, end).toLongOrNull() ?: return null
+        return Entry(raw.substring(end + 1), savedAt)
+    }
+
+    /** writeLock held. Counts the bytes on disk once, clearing leftovers of earlier runs. */
+    private fun ensureCounted() {
+        if (knownSize >= 0) return
+        legacyDirs.forEach { if (it.exists()) it.deleteRecursively() }
+        dir.mkdirs()
+        var total = 0L
+        dir.listFiles()?.forEach { f ->
+            when {
+                f.name.endsWith(TMP_SUFFIX) -> f.delete()   // a write interrupted by a process kill
+                f.name.endsWith(SUFFIX) -> total += f.length()
+                else -> f.delete()
+            }
         }
+        knownSize = total
     }
-    
-    /**
-     * Check if a key exists in cache (regardless of expiry)
-     */
-    fun has(key: String): Boolean {
-        return File(cacheDir, key.hashCode().toString()).exists()
+
+    /** writeLock held. Delete least recently used entries until 90 % of [maxBytes] is left. */
+    private fun trim(keep: File) {
+        val files = dir.listFiles { f -> f.name.endsWith(SUFFIX) }?.toMutableList() ?: return
+        var total = files.sumOf { it.length() }
+        val target = maxBytes * 9 / 10
+        files.sortBy { it.lastModified() }
+        for (f in files) {
+            if (total <= target) break
+            if (f == keep) continue
+            val size = f.length()
+            if (f.delete()) total -= size
+        }
+        knownSize = total
     }
-    
-    /**
-     * Clear all cached data
-     */
-    fun clear() {
-        cacheDir.listFiles()?.forEach { it.delete() }
+
+    companion object {
+        const val DEFAULT_MAX_BYTES = 40L * 1024 * 1024
+        private const val HEADER = "WWW1 "
+        private const val SUFFIX = ".json"
+        private const val TMP_SUFFIX = ".tmp"
     }
 }
-

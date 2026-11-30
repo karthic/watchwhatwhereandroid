@@ -27,7 +27,11 @@ data class ProfileTitleItem(
     val starRating: Int? = null
 ) {
     val displayTitle: String
-        get() = if (startYear != null) "${nama ?: "Unknown"} ($startYear)" else (nama ?: "Unknown")
+        get() = if (!startYear.isNullOrBlank()) "${nama ?: "Unknown"} ($startYear)" else (nama ?: "Unknown")
+
+    /** The poster to load (always the small copy, see [ImageUrls]). */
+    val posterUrl: String?
+        get() = ImageUrls.small(posterPathSmall, posterPath)
 }
 
 /**
@@ -62,7 +66,10 @@ data class ReviewTitleInfo(
     val posterPathSmall: String? = null,
     @SerialName("poster_path")
     val posterPath: String? = null
-)
+) {
+    val posterUrl: String?
+        get() = ImageUrls.small(posterPathSmall, posterPath)
+}
 
 /**
  * Paginated response for reviews.
@@ -93,6 +100,13 @@ data class UserListsResponse(
     val lists: List<UserList> = emptyList()
 )
 
+/** Reply to userlist put createlist: {"success":true,"list":{"id":..,"nama":..,"privacy":..,"hash":..}}. */
+@Serializable
+data class CreateListResponse(
+    val success: Boolean = false,
+    val list: UserList? = null
+)
+
 @Serializable
 data class UserListItem(
     val id: Long,
@@ -104,7 +118,10 @@ data class UserListItem(
     val posterPath: String? = null
 ) {
     val displayTitle: String
-        get() = if (startYear != null) "${nama ?: "Unknown"} ($startYear)" else (nama ?: "Unknown")
+        get() = if (!startYear.isNullOrBlank()) "${nama ?: "Unknown"} ($startYear)" else (nama ?: "Unknown")
+
+    val posterUrl: String?
+        get() = ImageUrls.small(posterPathSmall, posterPath)
 }
 
 @Serializable
@@ -132,8 +149,15 @@ data class TagResponse(
 // User profile
 // ─────────────────────────────────────────────
 
+/** Reply to profile get dowhat=getprofile: {"success":true,"profile":{"defaultshare":"12",...}}. */
 @Serializable
 data class ProfileResponse(
     val success: Boolean = false,
-    val defaultshare: String? = null // default share list id
+    val profile: ProfileData? = null
+)
+
+@Serializable
+data class ProfileData(
+    /** The account's default share list id (kept by the site, per account); absent when none. */
+    val defaultshare: String? = null
 )

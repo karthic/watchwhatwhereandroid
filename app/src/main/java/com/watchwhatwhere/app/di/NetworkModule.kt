@@ -14,6 +14,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import okhttp3.Cache
+import okhttp3.CacheControl
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -179,6 +181,26 @@ class CsrfInterceptor(private val cookieJar: PersistentCookieJar) : Interceptor 
     }
 }
 
+/**
+ * The site's JSON GETs are read through the HTTP cache only to revalidate: a stored copy is
+ * re-checked with the server every time (If-None-Match / If-Modified-Since, answered 304 by
+ * Cloudflare without the body), never shown unchecked. Showing saved copies offline is the
+ * repositories' job (ResponseCache). Without this, OkHttp would treat files with an old
+ * Last-Modified and no Cache-Control (mobileconfig.json) as fresh for weeks. A request that sets
+ * its own Cache-Control (search) keeps it.
+ */
+class RevalidateInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        if (request.method != "GET" || request.header("Cache-Control") != null) return chain.proceed(request)
+        return chain.proceed(request.newBuilder().cacheControl(ALWAYS_REVALIDATE).build())
+    }
+
+    private companion object {
+        val ALWAYS_REVALIDATE: CacheControl = CacheControl.Builder().maxAge(0, TimeUnit.SECONDS).build()
+    }
+}
+
 /** Identifies the app to the server (its logs and Cloudflare rules). */
 class UserAgentInterceptor : Interceptor {
     private val userAgent =
@@ -228,14 +250,26 @@ object NetworkModule {
         return builder.build()
     }
 
+    /**
+     * The API uses the app's client plus a small HTTP disk cache (20 MB, least recently used
+     * first), so unchanged JSON costs a 304 instead of a download. Images (Coil) use the plain
+     * client: they have their own disk cache.
+     */
     @Provides
     @Singleton
-    fun provideRetrofit(okHttpClient: OkHttpClient, json: Json): Retrofit =
-        Retrofit.Builder()
+    fun provideRetrofit(okHttpClient: OkHttpClient, json: Json, @ApplicationContext context: Context): Retrofit {
+        val apiClient = okHttpClient.newBuilder()
+            .cache(Cache(File(context.cacheDir, "http"), HTTP_CACHE_BYTES))
+            .addInterceptor(RevalidateInterceptor())
+            .build()
+        return Retrofit.Builder()
             .baseUrl(SITE_BASE_URL)
-            .client(okHttpClient)
+            .client(apiClient)
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
+    }
+
+    private const val HTTP_CACHE_BYTES = 20L * 1024 * 1024
 
     @Provides
     @Singleton

@@ -20,7 +20,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.watchwhatwhere.app.data.model.ArtistSearchResult
 import com.watchwhatwhere.app.data.model.TitleItem
+import com.watchwhatwhere.app.data.repository.SearchOutcome
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.ui.components.ErrorScreen
 import com.watchwhatwhere.app.ui.components.getErrorMessage
@@ -28,14 +30,25 @@ import com.watchwhatwhere.app.ui.components.TitleCarousel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class SearchUiState(
     val query: String = "",
     val isLoading: Boolean = false,
+    /** Title results by type (movie, tvSeries, tvEpisode...): they open the title page. */
     val resultsByType: Map<String, List<TitleItem>> = emptyMap(),
+    /** Artist results: they open the artist page (their ids are artist ids, not title ids). */
+    val artists: List<ArtistSearchResult> = emptyList(),
+    /** A search has finished for the results shown (so "no results" isn't shown before one). */
+    val searched: Boolean = false,
+    /** The site ran out of time and sent only part of the matches. */
+    val incomplete: Boolean = false,
+    /** Too many searches from this connection: "wait a minute and try again". */
+    val rateLimited: Boolean = false,
     val error: Throwable? = null
 )
 
@@ -46,35 +59,39 @@ class SearchViewModel @Inject constructor(
     
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
+
+    private var searchJob: Job? = null
     
     fun onQueryChange(query: String) {
         _uiState.value = _uiState.value.copy(query = query)
     }
     
+    /** Search for the current query (a search still running for an older query is cancelled). */
     fun search() {
-        val query = _uiState.value.query
-        if (query.isBlank()) return
+        val query = _uiState.value.query.trim()
+        if (query.isEmpty()) return
         
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-            repository.search(query)
-                .onSuccess { results ->
-                    val grouped = results.groupBy { it.typa }
-                    _uiState.value = _uiState.value.copy(
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null, rateLimited = false) }
+            when (val outcome = repository.search(query)) {
+                is SearchOutcome.Results -> _uiState.update {
+                    it.copy(
                         isLoading = false,
-                        resultsByType = grouped
+                        resultsByType = outcome.titles.groupBy { title -> title.typa },
+                        artists = outcome.artists,
+                        searched = true,
+                        incomplete = outcome.incomplete
                     )
                 }
-                .onFailure { e ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        error = e
-                    )
-                }
+                SearchOutcome.RateLimited -> _uiState.update { it.copy(isLoading = false, rateLimited = true) }
+                is SearchOutcome.Failed -> _uiState.update { it.copy(isLoading = false, error = outcome.error) }
+            }
         }
     }
     
     fun clearQuery() {
+        searchJob?.cancel()
         _uiState.value = SearchUiState()
     }
 }

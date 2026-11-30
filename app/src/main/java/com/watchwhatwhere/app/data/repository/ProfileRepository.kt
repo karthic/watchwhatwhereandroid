@@ -3,305 +3,271 @@ package com.watchwhatwhere.app.data.repository
 import android.content.Context
 import android.util.Log
 import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
-import com.watchwhatwhere.app.data.model.*
+import com.watchwhatwhere.app.data.model.CreateListResponse
+import com.watchwhatwhere.app.data.model.ProfilePageResponse
+import com.watchwhatwhere.app.data.model.ProfileResponse
+import com.watchwhatwhere.app.data.model.ProfileTitleItem
+import com.watchwhatwhere.app.data.model.ReviewItem
+import com.watchwhatwhere.app.data.model.ReviewPageResponse
+import com.watchwhatwhere.app.data.model.TagResponse
+import com.watchwhatwhere.app.data.model.UserList
+import com.watchwhatwhere.app.data.model.UserListItem
+import com.watchwhatwhere.app.data.model.UserListItemsResponse
+import com.watchwhatwhere.app.data.model.UserListsResponse
+import com.watchwhatwhere.app.di.SignOutHook
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * The signed-in user's own data: watchlist, seen, rated, reviews, custom lists, tags and the
+ * default share list. All of it is personal: it is never saved on the phone (memory only, and
+ * cleared on sign-out through [SignOutHook]) and never logged.
+ *
+ * Every action reads the site's reply: a refusal (HTTP 200 {"success":false,"error":"..."}, for
+ * example the 10-list cap) is a failure carrying the site's message ([ServerMessageException]),
+ * and an empty reply (signed out on the site) is a [NotSignedInException].
+ */
 @Singleton
 class ProfileRepository @Inject constructor(
     private val api: WatchWhatWhereApi,
+    private val json: Json,
+    private val adultFilter: AdultFilter,
     @ApplicationContext private val context: Context
-) {
+) : SignOutHook {
     companion object {
         private const val TAG = "ProfileRepo"
-        private const val PREFS_NAME = "wwwprefs"
-        private const val KEY_DEFAULT_SHARE_LIST = "default_share_list_id"
+        // Older versions kept the default share list id here, device-wide (now per account, on the site).
+        private const val LEGACY_PREFS = "wwwprefs"
+        private const val LEGACY_KEY_DEFAULT_SHARE_LIST = "default_share_list_id"
     }
-    
-    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; isLenient = true }
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    
+
+    private val _defaultShareListId = MutableStateFlow<String?>(null)
+    /**
+     * The account's default share list (kept by the site per account: "Share" adds titles to
+     * it). Null when the account has none or it hasn't been loaded ([refreshDefaultShareList]).
+     */
+    val defaultShareListId: StateFlow<String?> = _defaultShareListId.asStateFlow()
+
     // ─────────────────────────────────────────────
-    // Profile lists (watchlist, seenlist, rated, reviews)
+    // Profile lists (watchlist, seenlist, rated, reviews): pages for a Paginator
     // ─────────────────────────────────────────────
-    
-    suspend fun getWatchlist(page: Int = 1): Result<ProfilePageResponse> {
-        return fetchProfilePage("watchlist", page)
+
+    /** Page [pageIndex] (from 0, 50 titles) of the watchlist. */
+    fun watchlistPage(pageIndex: Int): Flow<Resource<PageOf<ProfileTitleItem>>> = profilePage("watchlist", pageIndex)
+
+    fun seenListPage(pageIndex: Int): Flow<Resource<PageOf<ProfileTitleItem>>> = profilePage("seenlist", pageIndex)
+
+    fun ratedPage(pageIndex: Int): Flow<Resource<PageOf<ProfileTitleItem>>> = profilePage("rated", pageIndex)
+
+    /** Page [pageIndex] (from 0, 20 reviews) of the user's reviews. */
+    fun reviewsPage(pageIndex: Int): Flow<Resource<PageOf<ReviewItem>>> = pageFlow {
+        val response = json.decodeFromJsonElement(
+            ReviewPageResponse.serializer(),
+            action("func" to "profile", "do" to "get", "dowhat" to "reviews", "page" to pageIndex.toString())
+        )
+        adultFilter.ensureLoaded()
+        PageOf(
+            adultFilter.filter(response.items) { it.title?.id },
+            isLast = !response.hasMore || response.items.isEmpty()
+        )
     }
-    
-    suspend fun getSeenList(page: Int = 1): Result<ProfilePageResponse> {
-        return fetchProfilePage("seenlist", page)
+
+    private fun profilePage(dowhat: String, pageIndex: Int): Flow<Resource<PageOf<ProfileTitleItem>>> = pageFlow {
+        val response = json.decodeFromJsonElement(
+            ProfilePageResponse.serializer(),
+            action("func" to "profile", "do" to "get", "dowhat" to dowhat, "page" to pageIndex.toString())
+        )
+        adultFilter.ensureLoaded()
+        // The site's hasMore counts only titles it can show, so it is a reliable end.
+        PageOf(adultFilter.filter(response.items) { it.id }, isLast = !response.hasMore || response.items.isEmpty())
     }
-    
-    suspend fun getRated(page: Int = 1): Result<ProfilePageResponse> {
-        return fetchProfilePage("rated", page)
-    }
-    
-    suspend fun getReviews(page: Int = 1): Result<ReviewPageResponse> {
-        return try {
-            val body = api.postAction(mapOf(
-                "func" to "profile",
-                "do" to "get",
-                "dowhat" to "reviews",
-                "page" to page.toString()
-            )).string()
-            Log.d(TAG, "reviews response: $body")
-            val response = json.decodeFromString<ReviewPageResponse>(body)
-            Result.success(response)
+
+    private fun <T> pageFlow(load: suspend () -> PageOf<T>): Flow<Resource<PageOf<T>>> = flow {
+        emit(Resource.Loading)
+        val page = try {
+            load()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(TAG, "getReviews failed", e)
-            Result.failure(e)
+            emit(Resource.Failed(e))
+            return@flow
         }
+        emit(Resource.Data(page))
     }
-    
-    private suspend fun fetchProfilePage(dowhat: String, page: Int): Result<ProfilePageResponse> {
-        return try {
-            val body = api.postAction(mapOf(
-                "func" to "profile",
-                "do" to "get",
-                "dowhat" to dowhat,
-                "page" to page.toString()
-            )).string()
-            Log.d(TAG, "$dowhat response: $body")
-            val response = json.decodeFromString<ProfilePageResponse>(body)
-            Result.success(response)
-        } catch (e: Exception) {
-            Log.e(TAG, "fetch $dowhat failed", e)
-            Result.failure(e)
-        }
-    }
-    
+
     // ─────────────────────────────────────────────
     // Custom user lists
     // ─────────────────────────────────────────────
-    
-    suspend fun getUserLists(): Result<List<UserList>> {
-        return try {
-            val body = api.postAction(mapOf(
-                "func" to "userlist",
-                "do" to "get",
-                "dowhat" to "getlists"
-            )).string()
-            Log.d(TAG, "getUserLists response: $body")
-            val response = json.decodeFromString<UserListsResponse>(body)
-            Result.success(response.lists)
-        } catch (e: Exception) {
-            Log.e(TAG, "getUserLists failed", e)
-            Result.failure(e)
+
+    suspend fun getUserLists(): Result<List<UserList>> = resultOf {
+        when (val root = action("func" to "userlist", "do" to "get", "dowhat" to "getlists")) {
+            is JsonObject -> json.decodeFromJsonElement(UserListsResponse.serializer(), root).lists
+            else -> emptyList()     // [] = no lists
         }
     }
-    
-    suspend fun getListItems(listId: String): Result<List<UserListItem>> {
-        return try {
-            val body = api.postAction(mapOf(
-                "func" to "userlist",
-                "do" to "get",
-                "dowhat" to "getitems",
-                "listid" to listId
-            )).string()
-            Log.d(TAG, "getListItems response: $body")
-            val response = json.decodeFromString<UserListItemsResponse>(body)
-            Result.success(response.items)
-        } catch (e: Exception) {
-            Log.e(TAG, "getListItems failed", e)
-            Result.failure(e)
+
+    /** The titles of one list (adult titles left out). */
+    suspend fun getListItems(listId: String): Result<List<UserListItem>> = resultOf {
+        val items = when (val root = action("func" to "userlist", "do" to "get", "dowhat" to "getitems", "listid" to listId)) {
+            is JsonObject -> json.decodeFromJsonElement(UserListItemsResponse.serializer(), root).items
+            else -> emptyList()
         }
+        adultFilter.ensureLoaded()
+        adultFilter.filter(items) { it.id }
     }
-    
-    suspend fun createList(name: String, privacy: String = "private"): Result<String> {
-        return try {
-            val response = api.postAction(mapOf(
-                "func" to "userlist",
-                "do" to "put",
-                "dowhat" to "createlist",
-                "nama" to name,
-                "privacy" to privacy
-            )).string()
-            Log.d(TAG, "createList response: $response")
-            Result.success(response)
-        } catch (e: Exception) {
-            Log.e(TAG, "createList failed", e)
-            Result.failure(e)
+
+    /**
+     * Create a list ([privacy] private, link or public; private unless the user chose otherwise).
+     * Returns the new list (null if the site didn't send it back). Fails with the site's message,
+     * e.g. "Maximum of 10 share lists allowed".
+     */
+    suspend fun createList(name: String, privacy: String = "private"): Result<UserList?> = resultOf {
+        val root = action("func" to "userlist", "do" to "put", "dowhat" to "createlist", "nama" to name, "privacy" to privacy)
+        (root as? JsonObject)?.let { json.decodeFromJsonElement(CreateListResponse.serializer(), it).list }
+    }
+
+    suspend fun deleteList(listId: String): Result<Unit> = resultOf {
+        action("func" to "userlist", "do" to "del", "dowhat" to "dellist", "listid" to listId)
+        if (_defaultShareListId.value == listId) _defaultShareListId.value = null
+        Unit
+    }
+
+    suspend fun renameList(listId: String, name: String): Result<Unit> = resultOf {
+        action("func" to "userlist", "do" to "put", "dowhat" to "renamelist", "listid" to listId, "nama" to name)
+        Unit
+    }
+
+    suspend fun removeFromList(listId: String, titleId: String): Result<Unit> = resultOf {
+        action("func" to "userlist", "do" to "del", "dowhat" to "delitem", "listid" to listId, "titleid" to titleId)
+        Unit
+    }
+
+    /** Add a title to one of the user's lists (fails with "List not found" for a list that isn't theirs). */
+    suspend fun addToList(listId: String, titleId: String): Result<Unit> = resultOf {
+        action("func" to "userlist", "do" to "put", "dowhat" to "additem", "listid" to listId, "titleid" to titleId)
+        Unit
+    }
+
+    // ─────────────────────────────────────────────
+    // Default share list (per account, kept by the site)
+    // ─────────────────────────────────────────────
+
+    /** Load the account's default share list id from the site. */
+    suspend fun refreshDefaultShareList(): Result<String?> = resultOf {
+        val root = action("func" to "profile", "do" to "get", "dowhat" to "getprofile")
+        val id = (root as? JsonObject)?.let { json.decodeFromJsonElement(ProfileResponse.serializer(), it) }
+            ?.profile?.defaultshare?.takeIf { it.isNotBlank() && it != "0" }
+        _defaultShareListId.value = id
+        id
+    }
+
+    /** Make [listId] the account's default share list (null: none). */
+    suspend fun setDefaultShareList(listId: String?): Result<Unit> = resultOf {
+        action("func" to "userlist", "do" to "put", "dowhat" to "setdefaultshare", "listid" to (listId ?: "0"))
+        _defaultShareListId.value = listId
+        Unit
+    }
+
+    /**
+     * Share a title: the site adds it to the account's default share list, creating "My Shares"
+     * when the account has none (the same as the website's Share button). Fails with the site's
+     * message when it can't (e.g. the 10-list cap).
+     */
+    suspend fun shareTitle(titleId: String): Result<Unit> = resultOf {
+        action("func" to "tag", "do" to "put", "titleid" to titleId, "tag" to "share")
+        if (_defaultShareListId.value == null) {
+            // The site may have just created the default list.
+            refreshDefaultShareList()
         }
+        Unit
     }
-    
-    suspend fun deleteList(listId: String): Result<Unit> {
-        return try {
-            api.postAction(mapOf(
-                "func" to "userlist",
-                "do" to "del",
-                "dowhat" to "dellist",
-                "listid" to listId
-            )).string()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Log.e(TAG, "deleteList failed", e)
-            Result.failure(e)
-        }
-    }
-    
-    suspend fun renameList(listId: String, name: String): Result<Unit> {
-        return try {
-            api.postAction(mapOf(
-                "func" to "userlist",
-                "do" to "put",
-                "dowhat" to "renamelist",
-                "listid" to listId,
-                "nama" to name
-            )).string()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Log.e(TAG, "renameList failed", e)
-            Result.failure(e)
-        }
-    }
-    
-    suspend fun removeFromList(listId: String, titleId: String): Result<Unit> {
-        return try {
-            api.postAction(mapOf(
-                "func" to "userlist",
-                "do" to "del",
-                "dowhat" to "delitem",
-                "listid" to listId,
-                "titleid" to titleId
-            )).string()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Log.e(TAG, "removeFromList failed", e)
-            Result.failure(e)
-        }
-    }
-    
+
     // ─────────────────────────────────────────────
     // Tagging (vote, list, seen, star, share)
     // ─────────────────────────────────────────────
-    
+
     suspend fun tagTitle(
         titleId: String,
         tag: String,
         action: String = "put",
         extras: Map<String, String> = emptyMap()
-    ): Result<Unit> {
-        return try {
-            val fields = mutableMapOf(
-                "func" to "tag",
-                "do" to action,
-                "titleid" to titleId,
-                "tag" to tag
-            )
-            fields.putAll(extras)
-            Log.d(TAG, "tagTitle request: $fields")
-            val response = api.postAction(fields).string()
-            Log.d(TAG, "tagTitle response: $response")
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Log.e(TAG, "tagTitle failed", e)
-            Result.failure(e)
+    ): Result<Unit> = resultOf {
+        val fields = mutableMapOf("func" to "tag", "do" to action, "titleid" to titleId, "tag" to tag)
+        fields.putAll(extras)
+        actionFields(fields)
+        Unit
+    }
+
+    /** This user's tags on a title (none: all empty; the site sends [] then). */
+    suspend fun getTags(titleId: String): Result<TagResponse> = resultOf {
+        when (val root = action("func" to "tag", "do" to "get", "titleid" to titleId)) {
+            is JsonObject -> json.decodeFromJsonElement(TagResponse.serializer(), root)
+            else -> TagResponse()
         }
     }
-    
-    suspend fun getTags(titleId: String): Result<TagResponse> {
-        return try {
-            val body = api.postAction(mapOf(
-                "func" to "tag",
-                "do" to "get",
-                "titleid" to titleId
-            )).string()
-            Log.d(TAG, "getTags response for $titleId: $body")
-            val response = json.decodeFromString<TagResponse>(body)
-            Result.success(response)
-        } catch (e: Exception) {
-            Log.e(TAG, "getTags failed", e)
-            Result.failure(e)
-        }
-    }
-    
+
     // ─────────────────────────────────────────────
     // Reviews
     // ─────────────────────────────────────────────
-    
-    suspend fun getUserReview(titleId: String): Result<String?> {
-        return try {
-            val body = api.postAction(mapOf(
-                "func" to "review",
-                "do" to "get",
-                "titleid" to titleId
-            )).string()
-            Log.d(TAG, "getUserReview response for $titleId: $body")
-            if (body.isBlank() || body == "null" || body == "[]" || body == "{}") {
-                Result.success(null)
-            } else {
-                val jsonObj = json.parseToJsonElement(body)
-                val content = jsonObj.jsonObject["content"]?.jsonPrimitive?.contentOrNull
-                Result.success(content)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "getUserReview failed", e)
-            Result.failure(e)
+
+    /** The user's own review of a title, or null. */
+    suspend fun getUserReview(titleId: String): Result<String?> = resultOf {
+        val body = post("func" to "review", "do" to "get", "titleid" to titleId)
+        if (body.isBlank() || body.trim() in setOf("null", "[]", "{}")) {
+            null
+        } else {
+            ((SiteJson.actionReply(body) as? JsonObject)?.get("content") as? JsonPrimitive)?.contentOrNull
         }
     }
-    
-    suspend fun submitReview(titleId: String, content: String): Result<Unit> {
-        return try {
-            api.postAction(mapOf(
-                "func" to "review",
-                "do" to "put",
-                "titleid" to titleId,
-                "content" to content
-            )).string()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Log.e(TAG, "submitReview failed", e)
-            Result.failure(e)
-        }
+
+    suspend fun submitReview(titleId: String, content: String): Result<Unit> = resultOf {
+        action("func" to "review", "do" to "put", "titleid" to titleId, "content" to content)
+        Unit
     }
-    
-    suspend fun deleteReview(titleId: String): Result<Unit> {
-        return try {
-            api.postAction(mapOf(
-                "func" to "review",
-                "do" to "del",
-                "titleid" to titleId
-            )).string()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Log.e(TAG, "deleteReview failed", e)
-            Result.failure(e)
-        }
+
+    suspend fun deleteReview(titleId: String): Result<Unit> = resultOf {
+        action("func" to "review", "do" to "del", "titleid" to titleId)
+        Unit
     }
-    
+
     // ─────────────────────────────────────────────
-    // User profile / default share (local storage)
+    // Sign-out
     // ─────────────────────────────────────────────
-    
-    fun getDefaultShareListId(): String? {
-        return prefs.getString(KEY_DEFAULT_SHARE_LIST, null)
-    }
-    
-    fun setDefaultShareList(listId: String) {
-        prefs.edit().putString(KEY_DEFAULT_SHARE_LIST, listId).apply()
-        Log.d(TAG, "setDefaultShareList: $listId")
-    }
-    
-    suspend fun addToList(listId: String, titleId: String): Result<Unit> {
-        return try {
-            val response = api.postAction(mapOf(
-                "func" to "userlist",
-                "do" to "put",
-                "dowhat" to "additem",
-                "listid" to listId,
-                "titleid" to titleId
-            )).string()
-            Log.d(TAG, "addToList response: $response")
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Log.e(TAG, "addToList failed", e)
-            Result.failure(e)
+
+    override suspend fun onSignedOut() {
+        _defaultShareListId.value = null
+        withContext(Dispatchers.IO) {
+            context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+                .edit().remove(LEGACY_KEY_DEFAULT_SHARE_LIST).apply()
         }
+    }
+
+    // ─────────────────────────────────────────────
+    // internals
+    // ─────────────────────────────────────────────
+
+    private suspend fun post(vararg fields: Pair<String, String>): String = api.postAction(mapOf(*fields)).string()
+
+    private suspend fun action(vararg fields: Pair<String, String>) = actionFields(mapOf(*fields))
+
+    /** POST and check the reply (throws the site's refusal). The body is never logged: it is personal. */
+    private suspend fun actionFields(fields: Map<String, String>) = try {
+        SiteJson.actionReply(api.postAction(fields).string())
+    } catch (e: ServerMessageException) {
+        Log.w(TAG, "${fields["func"]}/${fields["do"]} refused")
+        throw e
     }
 }

@@ -17,7 +17,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.watchwhatwhere.app.data.model.TitleItem
-import com.watchwhatwhere.app.data.repository.MobileConfigRepository
+import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.ui.components.ErrorScreen
 import com.watchwhatwhere.app.ui.components.TitleCard
@@ -26,6 +26,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -35,65 +36,64 @@ data class ProdCompanyUiState(
     val companyName: String = "",
     val isLoadingMore: Boolean = false,
     val canLoadMore: Boolean = true,
-    val error: Throwable? = null
+    /** The first page failed (full-screen error; Retry = [ProdCompanyViewModel.retry]). */
+    val error: Throwable? = null,
+    /** A later page failed: keep the list, offer Retry at its end. */
+    val loadMoreError: Throwable? = null,
+    /** Loaded and the company has no titles: not an error. */
+    val isEmpty: Boolean = false,
+    /** Some pages are copies saved on this phone (offline): when the oldest was saved. */
+    val savedAt: Long? = null
 )
 
 @HiltViewModel
 class ProdCompanyViewModel @Inject constructor(
-    private val repository: TitleRepository,
-    private val configRepository: MobileConfigRepository
+    private val repository: TitleRepository
 ) : ViewModel() {
     
     private val _uiState = MutableStateFlow(ProdCompanyUiState())
     val uiState: StateFlow<ProdCompanyUiState> = _uiState.asStateFlow()
     
-    private var currentCompanyId: Long = 0
-    private var currentOffset = 0
-    
-    fun load(companyId: Long, companyName: String) {
-        currentCompanyId = companyId
-        currentOffset = 0
-        _uiState.value = ProdCompanyUiState(isLoading = true, companyName = companyName)
+    private var currentCompanyId: Long? = null
+    private val paginator = Paginator<TitleItem, Long>(viewModelScope, keyOf = { it.id })
+
+    init {
         viewModelScope.launch {
-            val pageSize = configRepository.config.value?.api?.paginationSize ?: 100
-            repository.getProdCompanyTitles(companyId)
-                .onSuccess { titles ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        titles = titles,
-                        canLoadMore = titles.size >= pageSize
+            paginator.state.collect { page ->
+                _uiState.update {
+                    it.copy(
+                        isLoading = page.isLoadingFirstPage || (!page.loaded && page.error == null),
+                        titles = page.items,
+                        isLoadingMore = page.isLoadingMore,
+                        canLoadMore = page.canLoadMore,
+                        error = page.firstPageError,
+                        loadMoreError = page.loadMoreError,
+                        isEmpty = page.isEmpty,
+                        savedAt = page.savedAt
                     )
                 }
-                .onFailure { e ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        error = e
-                    )
-                }
+            }
         }
     }
     
-    fun loadMore() {
-        if (_uiState.value.isLoadingMore || !_uiState.value.canLoadMore) return
-        val pageSize = configRepository.config.value?.api?.paginationSize ?: 100
-        currentOffset += pageSize
-        _uiState.value = _uiState.value.copy(isLoadingMore = true)
-        viewModelScope.launch {
-            repository.getProdCompanyTitles(currentCompanyId, offset = currentOffset)
-                .onSuccess { titles ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoadingMore = false,
-                        titles = _uiState.value.titles + titles,
-                        canLoadMore = titles.size >= pageSize
-                    )
-                }
-                .onFailure {
-                    _uiState.value = _uiState.value.copy(
-                        isLoadingMore = false,
-                        canLoadMore = false
-                    )
-                }
+    /** Show a company. Coming back to the same company keeps the list; after an error it retries. */
+    fun load(companyId: Long, companyName: String) {
+        if (companyId == currentCompanyId) {
+            if (_uiState.value.error != null || _uiState.value.loadMoreError != null) paginator.retry()
+            return
         }
+        currentCompanyId = companyId
+        _uiState.update { it.copy(companyName = companyName) }
+        paginator.restart { page -> repository.prodCompanyPage(companyId, page) }
+    }
+    
+    fun loadMore() {
+        paginator.loadMore()
+    }
+
+    /** Load the page that failed again. */
+    fun retry() {
+        paginator.retry()
     }
 }
 

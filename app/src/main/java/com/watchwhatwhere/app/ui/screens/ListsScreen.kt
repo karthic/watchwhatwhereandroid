@@ -33,12 +33,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
 import com.watchwhatwhere.app.data.model.*
+import com.watchwhatwhere.app.data.repository.Paginator
+import com.watchwhatwhere.app.data.repository.PagingState
 import com.watchwhatwhere.app.data.repository.ProfileRepository
+import com.watchwhatwhere.app.data.repository.userMessage
 import com.watchwhatwhere.app.ui.theme.CardBackground
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -61,18 +67,26 @@ data class PageState<T>(
 class ListsViewModel @Inject constructor(
     private val profileRepository: ProfileRepository
 ) : ViewModel() {
-    
-    private val _watchlist = MutableStateFlow(PageState<ProfileTitleItem>())
-    val watchlist: StateFlow<PageState<ProfileTitleItem>> = _watchlist.asStateFlow()
-    
-    private val _seenList = MutableStateFlow(PageState<ProfileTitleItem>())
-    val seenList: StateFlow<PageState<ProfileTitleItem>> = _seenList.asStateFlow()
-    
-    private val _rated = MutableStateFlow(PageState<ProfileTitleItem>())
-    val rated: StateFlow<PageState<ProfileTitleItem>> = _rated.asStateFlow()
-    
-    private val _reviews = MutableStateFlow(PageState<ReviewItem>())
-    val reviews: StateFlow<PageState<ReviewItem>> = _reviews.asStateFlow()
+
+    // Watchlist, Seen, Rated and Reviews are paged with the shared Paginator (no duplicates,
+    // a failed page can be retried, the end comes from the site's hasMore).
+    private val watchPager = Paginator<ProfileTitleItem, Long>(viewModelScope, keyOf = { it.id }, loader = { page ->
+        profileRepository.watchlistPage(page)
+    })
+    private val seenPager = Paginator<ProfileTitleItem, Long>(viewModelScope, keyOf = { it.id }, loader = { page ->
+        profileRepository.seenListPage(page)
+    })
+    private val ratedPager = Paginator<ProfileTitleItem, Long>(viewModelScope, keyOf = { it.id }, loader = { page ->
+        profileRepository.ratedPage(page)
+    })
+    private val reviewsPager = Paginator<ReviewItem, Long?>(viewModelScope, keyOf = { it.title?.id }, loader = { page ->
+        profileRepository.reviewsPage(page)
+    })
+
+    val watchlist: StateFlow<PageState<ProfileTitleItem>> = watchPager.state.asPageState()
+    val seenList: StateFlow<PageState<ProfileTitleItem>> = seenPager.state.asPageState()
+    val rated: StateFlow<PageState<ProfileTitleItem>> = ratedPager.state.asPageState()
+    val reviews: StateFlow<PageState<ReviewItem>> = reviewsPager.state.asPageState()
     
     private val _userLists = MutableStateFlow(PageState<UserList>())
     val userLists: StateFlow<PageState<UserList>> = _userLists.asStateFlow()
@@ -82,61 +96,42 @@ class ListsViewModel @Inject constructor(
     
     var selectedTab by mutableIntStateOf(0)
     
-    private val _defaultShareListId = MutableStateFlow<String?>(null)
-    val defaultShareListId: StateFlow<String?> = _defaultShareListId.asStateFlow()
+    /** The account's default share list (kept by the site, per account). */
+    val defaultShareListId: StateFlow<String?> = profileRepository.defaultShareListId
+
+    private val _message = MutableStateFlow<String?>(null)
+    /** A message for the user (e.g. the site refused a change: "Maximum of 10 share lists allowed"). */
+    val message: StateFlow<String?> = _message.asStateFlow()
     
     init {
-        _defaultShareListId.value = profileRepository.getDefaultShareListId()
+        viewModelScope.launch { profileRepository.refreshDefaultShareList() }
+    }
+
+    fun messageShown() {
+        _message.value = null
     }
     
     fun setDefaultShareList(listId: String) {
-        _defaultShareListId.value = listId
-        profileRepository.setDefaultShareList(listId)
-    }
-    
-    fun loadWatchlist(refresh: Boolean = false) {
-        loadProfilePage(_watchlist, refresh) { page -> profileRepository.getWatchlist(page) }
-    }
-    
-    fun loadSeenList(refresh: Boolean = false) {
-        loadProfilePage(_seenList, refresh) { page -> profileRepository.getSeenList(page) }
-    }
-    
-    fun loadRated(refresh: Boolean = false) {
-        loadProfilePage(_rated, refresh) { page -> profileRepository.getRated(page) }
-    }
-    
-    fun loadReviews(refresh: Boolean = false) {
-        val state = _reviews.value
-        if (state.isLoading) return
-        val nextPage = if (refresh) 0 else state.page + 1
-        if (!refresh && !state.hasMore) return
-        
-        _reviews.value = state.copy(
-            isLoading = true,
-            isRefreshing = refresh,
-            error = null
-        )
-        
         viewModelScope.launch {
-            profileRepository.getReviews(nextPage).fold(
-                onSuccess = { response ->
-                    _reviews.value = PageState(
-                        items = if (refresh) response.items else state.items + response.items,
-                        page = nextPage,
-                        hasMore = response.hasMore,
-                        isLoading = false,
-                        isRefreshing = false
-                    )
-                },
-                onFailure = { e ->
-                    _reviews.value = state.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        error = e.message
-                    )
-                }
-            )
+            profileRepository.setDefaultShareList(listId).onFailure { _message.value = it.userMessage() }
+        }
+    }
+    
+    fun loadWatchlist(refresh: Boolean = false) = page(watchPager, refresh)
+    
+    fun loadSeenList(refresh: Boolean = false) = page(seenPager, refresh)
+    
+    fun loadRated(refresh: Boolean = false) = page(ratedPager, refresh)
+    
+    fun loadReviews(refresh: Boolean = false) = page(reviewsPager, refresh)
+
+    /** First page, next page, or (pull to refresh / retry after an error) from the first page again. */
+    private fun page(pager: Paginator<*, *>, refresh: Boolean) {
+        when {
+            refresh -> pager.refresh()
+            pager.state.value.error != null -> pager.retry()
+            !pager.state.value.loaded -> pager.start()
+            else -> pager.loadMore()
         }
     }
     
@@ -157,7 +152,7 @@ class ListsViewModel @Inject constructor(
                     _userLists.value = _userLists.value.copy(
                         isLoading = false,
                         isRefreshing = false,
-                        error = e.message
+                        error = e.userMessage()
                     )
                 }
             )
@@ -172,29 +167,31 @@ class ListsViewModel @Inject constructor(
                     _selectedListItems.value = PageState(items = items, hasMore = false)
                 },
                 onFailure = { e ->
-                    _selectedListItems.value = PageState(error = e.message)
+                    _selectedListItems.value = PageState(hasMore = false, error = e.userMessage())
                 }
             )
         }
     }
     
+    /** New lists are private unless the user chooses otherwise. */
     fun createList(name: String, privacy: String = "private") {
         viewModelScope.launch {
             profileRepository.createList(name, privacy)
-            loadUserLists(refresh = true)
+                .onSuccess { loadUserLists(refresh = true) }
+                .onFailure { _message.value = it.userMessage() }
         }
     }
     
     fun deleteList(listId: String) {
         viewModelScope.launch {
-            profileRepository.deleteList(listId)
+            profileRepository.deleteList(listId).onFailure { _message.value = it.userMessage() }
             loadUserLists(refresh = true)
         }
     }
     
     fun renameList(listId: String, newName: String) {
         viewModelScope.launch {
-            profileRepository.renameList(listId, newName)
+            profileRepository.renameList(listId, newName).onFailure { _message.value = it.userMessage() }
             loadUserLists(refresh = true)
         }
     }
@@ -202,54 +199,29 @@ class ListsViewModel @Inject constructor(
     fun editReview(titleId: Long, content: String) {
         viewModelScope.launch {
             profileRepository.submitReview(titleId.toString(), content)
-            loadReviews(refresh = true)
+                .onSuccess { loadReviews(refresh = true) }
+                .onFailure { _message.value = it.userMessage() }
         }
     }
     
     fun deleteReview(titleId: Long) {
         viewModelScope.launch {
             profileRepository.deleteReview(titleId.toString())
-            loadReviews(refresh = true)
+                .onSuccess { loadReviews(refresh = true) }
+                .onFailure { _message.value = it.userMessage() }
         }
     }
-    
-    private fun loadProfilePage(
-        stateFlow: MutableStateFlow<PageState<ProfileTitleItem>>,
-        refresh: Boolean,
-        fetcher: suspend (Int) -> Result<ProfilePageResponse>
-    ) {
-        val state = stateFlow.value
-        if (state.isLoading) return
-        val nextPage = if (refresh) 0 else state.page + 1
-        if (!refresh && !state.hasMore) return
-        
-        stateFlow.value = state.copy(
-            isLoading = true,
-            isRefreshing = refresh,
-            error = null
-        )
-        
-        viewModelScope.launch {
-            fetcher(nextPage).fold(
-                onSuccess = { response ->
-                    stateFlow.value = PageState(
-                        items = if (refresh) response.items else state.items + response.items,
-                        page = nextPage,
-                        hasMore = response.hasMore,
-                        isLoading = false,
-                        isRefreshing = false
-                    )
-                },
-                onFailure = { e ->
-                    stateFlow.value = state.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        error = e.message
-                    )
-                }
-            )
-        }
-    }
+
+    private fun <T> StateFlow<PagingState<T>>.asPageState(): StateFlow<PageState<T>> =
+        map { it.toPageState() }.stateIn(viewModelScope, SharingStarted.Eagerly, value.toPageState())
+
+    private fun <T> PagingState<T>.toPageState() = PageState(
+        items = items,
+        hasMore = !endReached,
+        isLoading = isLoadingFirstPage || isLoadingMore,
+        isRefreshing = isRefreshing,
+        error = error?.userMessage()
+    )
 }
 
 // ─────────────────────────────────────────────
@@ -425,12 +397,14 @@ private fun ProfileTitleGrid(
         }
         else -> {
             val gridState = rememberLazyGridState()
+            // The latest state, not the one of the first composition (or paging stops after page 2).
+            val currentState by rememberUpdatedState(state)
             
             // Pagination trigger
             val shouldLoadMore by remember {
                 derivedStateOf {
                     val lastVisibleItem = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    lastVisibleItem >= state.items.size - 6 && state.hasMore && !state.isLoading
+                    lastVisibleItem >= currentState.items.size - 6 && currentState.hasMore && !currentState.isLoading
                 }
             }
             LaunchedEffect(shouldLoadMore) {
@@ -621,11 +595,13 @@ private fun ReviewsList(
         }
         else -> {
             val listState = rememberLazyListState()
+            // The latest state, not the one of the first composition (or paging stops after page 2).
+            val currentState by rememberUpdatedState(state)
             
             val shouldLoadMore by remember {
                 derivedStateOf {
                     val lastVisibleItem = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    lastVisibleItem >= state.items.size - 3 && state.hasMore && !state.isLoading
+                    lastVisibleItem >= currentState.items.size - 3 && currentState.hasMore && !currentState.isLoading
                 }
             }
             LaunchedEffect(shouldLoadMore) {

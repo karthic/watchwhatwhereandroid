@@ -113,7 +113,11 @@ data class ProviderInfo(
     val label: String,
     val viewcost: String = "",
     val logo: String = ""
-)
+) {
+    /** The logo to load (apex host, small copy when it is a /cachedimages/ image); null when none. */
+    val logoUrl: String?
+        get() = ImageUrls.normalize(logo)
+}
 
 @Serializable
 data class NavigationConfig(

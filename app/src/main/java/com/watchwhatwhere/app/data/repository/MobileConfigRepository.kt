@@ -130,19 +130,7 @@ class MobileConfigRepository @Inject constructor(
      * Compare two version names ("1.0.6" vs "1.1.0"). Returns true if [current] is lower than
      * [minimum]. Suffixes such as "-debug" are ignored.
      */
-    fun isUpdateRequired(current: String, minimum: String): Boolean {
-        fun parts(v: String) = v.substringBefore('-').split(".").map { p -> p.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
-        val currentParts = parts(current)
-        val minimumParts = parts(minimum)
-        val maxLen = maxOf(currentParts.size, minimumParts.size)
-        for (i in 0 until maxLen) {
-            val c = currentParts.getOrElse(i) { 0 }
-            val m = minimumParts.getOrElse(i) { 0 }
-            if (c < m) return true
-            if (c > m) return false
-        }
-        return false // equal
-    }
+    fun isUpdateRequired(current: String, minimum: String): Boolean = Versions.isUpdateRequired(current, minimum)
 
     /**
      * Adjust a config for the app: the "Adult" genre is never offered (Google Play policy
@@ -160,5 +148,26 @@ class MobileConfigRepository @Inject constructor(
         return config.app.playStoreUrl.ifBlank {
             "https://play.google.com/store/apps/details?id=com.watchwhatwhere.app"
         }
+    }
+}
+
+/** Version-name comparison for the forced-update check. */
+object Versions {
+    /**
+     * True if [current] ("1.0.6") is lower than [minimum] ("1.1.0"). Suffixes such as "-debug"
+     * are ignored, missing parts count as 0, and unreadable parts as 0.
+     */
+    fun isUpdateRequired(current: String, minimum: String): Boolean {
+        fun parts(v: String) = v.trim().substringBefore('-').split(".").map { p -> p.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
+        val currentParts = parts(current)
+        val minimumParts = parts(minimum)
+        val maxLen = maxOf(currentParts.size, minimumParts.size)
+        for (i in 0 until maxLen) {
+            val c = currentParts.getOrElse(i) { 0 }
+            val m = minimumParts.getOrElse(i) { 0 }
+            if (c < m) return true
+            if (c > m) return false
+        }
+        return false // equal
     }
 }
