@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks how the build outputs are really signed, so CI never labels them wrong.
-#  - Release AAB: when the upload key secrets were given, the AAB must be signed (jarsigner
-#    prints "jar verified."; an unsigned bundle prints "jar is unsigned."). Writes
-#    signed=true|false to $GITHUB_OUTPUT; the workflow publishes the AAB only when it is true.
+#  - Release AAB: when the upload key secrets were given, the AAB must be signed: jarsigner
+#    prints "jar verified." (anything else, such as "no manifest." or "jar is unsigned." for an
+#    unsigned bundle, counts as unsigned). Writes signed=true|false to $GITHUB_OUTPUT; the
+#    workflow publishes the AAB only when it is true.
 #  - Debug APK: prints its certificate fingerprints (Google sign-in in the debug build needs the
 #    SHA-1 registered for com.watchwhatwhere.app.debug) and, when the private CI debug key was
 #    given, fails if the APK is still signed with the public app/debug.keystore.
