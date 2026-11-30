@@ -160,6 +160,61 @@ class PaginatorTest {
     }
 
     @Test
+    fun resetForgetsTheListAndStartLoadsItAgain() = runTest {
+        // Another account signs in: its list must not start from the previous one's pages.
+        var owner = 1
+        val p = paginator { index ->
+            flow {
+                requested += index
+                val items = if (index == 0) listOf(owner * 10, owner * 10 + 1) else emptyList()
+                emit(Resource.Data(PageOf(items, isLast = items.isEmpty())))
+            }
+        }
+        p.start(); advanceUntilIdle()
+        p.loadMore(); advanceUntilIdle()
+        assertEquals(listOf(10, 11), p.state.value.items)
+        assertTrue(p.state.value.endReached)
+        owner = 2
+        p.reset()
+        assertEquals(PagingState<Int>(), p.state.value)
+        p.start(); advanceUntilIdle()
+        assertEquals(listOf(20, 21), p.state.value.items)
+        assertEquals(listOf(0, 1, 0), requested)
+    }
+
+    @Test
+    fun resetCancelsTheRequestInFlight() = runTest {
+        val slow: (Int) -> Flow<Resource<PageOf<Int>>> = { index ->
+            flow {
+                requested += index
+                delay(1_000)
+                emit(Resource.Data(PageOf(listOf(100 + index), isLast = false)))
+            }
+        }
+        val p = paginator(slow)
+        p.start()
+        testScheduler.advanceTimeBy(500)           // the first page is on its way
+        assertTrue(p.isBusy)
+        assertTrue(p.state.value.isLoadingFirstPage)
+        p.reset()
+        assertFalse(p.isBusy)
+        advanceUntilIdle()
+        assertEquals(PagingState<Int>(), p.state.value)   // the old page never lands
+    }
+
+    @Test
+    fun resetClearsAFailureSoStartLoadsAgain() = runTest {
+        val p = paginator(pagesOf(listOf(1), failOnce = setOf(0)))
+        p.start(); advanceUntilIdle()
+        assertNotNull(p.state.value.firstPageError)
+        p.reset()
+        assertNull(p.state.value.error)
+        p.start(); advanceUntilIdle()
+        assertEquals(listOf(1), p.state.value.items)
+        assertEquals(listOf(0, 0), requested)
+    }
+
+    @Test
     fun aFailedRefreshKeepsTheList() = runTest {
         var fail = false
         val p = paginator { index ->

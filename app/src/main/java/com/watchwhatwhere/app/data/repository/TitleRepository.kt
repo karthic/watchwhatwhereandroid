@@ -13,10 +13,14 @@ import com.watchwhatwhere.app.di.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -71,6 +75,14 @@ class TitleRepository @Inject constructor(
     @ApplicationScope private val appScope: CoroutineScope
 ) {
     private val loader = CachedLoader(cache)
+
+    private val _providerPrefsVersion = MutableStateFlow(0)
+    /**
+     * Goes up by one after every streaming-service preference change the site accepted
+     * ([setProviderPref], [deleteProviderPref]): an open title page then fetches the
+     * preferences again instead of waiting for its usual refresh.
+     */
+    val providerPrefsVersion: StateFlow<Int> = _providerPrefsVersion.asStateFlow()
 
     /** Titles per list block on the site (mobileconfig api.paginationSize). */
     val pageSize: Int
@@ -253,12 +265,14 @@ class TitleRepository @Inject constructor(
         SiteJson.actionReply(
             api.postAction(mapOf("func" to "provpref", "do" to "put", "source" to source, "status" to status)).string()
         )
-    }
+        Unit
+    }.onSuccess { prefsChanged() }
 
     /** Reset a streaming-service preference to the default. */
     suspend fun deleteProviderPref(source: String): Result<Unit> = resultOf {
         SiteJson.actionReply(api.postAction(mapOf("func" to "provpref", "do" to "del", "source" to source)).string())
-    }
+        Unit
+    }.onSuccess { prefsChanged() }
 
     /** The user's preferences: source -> "prio" | "hide" (empty when none). Never saved on the phone. */
     suspend fun getProviderPrefs(): Result<Map<String, String>> = resultOf {
@@ -269,6 +283,8 @@ class TitleRepository @Inject constructor(
     // ── internals ──────────────────────────────────────────────────────────
 
     private fun titleKey(titleId: Long) = "title_$titleId"
+
+    private fun prefsChanged() = _providerPrefsVersion.update { it + 1 }
 
     private fun refreshAdultFilterInBackground() {
         appScope.launch {

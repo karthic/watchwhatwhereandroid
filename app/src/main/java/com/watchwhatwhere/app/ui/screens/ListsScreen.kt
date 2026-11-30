@@ -87,10 +87,13 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.ProfileTitleItem
 import com.watchwhatwhere.app.data.model.ReviewItem
 import com.watchwhatwhere.app.data.model.UserList
+import com.watchwhatwhere.app.data.model.UserInfo
 import com.watchwhatwhere.app.data.model.UserListItem
+import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.PagingState
 import com.watchwhatwhere.app.data.repository.ProfileRepository
@@ -110,12 +113,17 @@ import com.watchwhatwhere.app.ui.theme.StarGold
 import com.watchwhatwhere.app.ui.theme.ThumbDownRed
 import com.watchwhatwhere.app.ui.theme.ThumbUpGreen
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -149,10 +157,12 @@ data class PageState<T>(
     val isEmpty: Boolean get() = loaded && items.isEmpty() && error == null
 }
 
+@OptIn(FlowPreview::class)
 @HiltViewModel
 class ListsViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
-    private val profileRepository: ProfileRepository
+    private val profileRepository: ProfileRepository,
+    authRepository: AuthRepository
 ) : ViewModel() {
 
     // Watchlist, Seen, Rated and Reviews are paged with the shared Paginator (no duplicates,
@@ -204,8 +214,90 @@ class ListsViewModel @Inject constructor(
     private var userListsJob: Job? = null
     private var listItemsJob: Job? = null
 
+    private val _account = MutableStateFlow(0)
+    /**
+     * Goes up when another account signs in (or the user signs out): everything shown was
+     * dropped, and the screen loads its sub-tab again.
+     */
+    val account: StateFlow<Int> = _account.asStateFlow()
+
+    /** The last [ProfileRepository.changes] this screen has taken into account. */
+    private var changesSeen = profileRepository.changes.value
+
+    /** Loaded lists changed on the site while another sub-tab was shown: reloaded when shown. */
+    private val stale = mutableSetOf<ListTab>()
+
     init {
         viewModelScope.launch { profileRepository.refreshDefaultShareList() }
+
+        // The lists belong to the signed-in account: follow it. The screen is only shown signed
+        // in, so the first known account is the one the lists were (or will be) loaded for.
+        viewModelScope.launch {
+            authRepository.authState
+                .filter { it !is AuthState.Unknown }
+                .map { (it as? AuthState.Authenticated)?.user?.let(::accountKey) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { key -> onAccountChanged(signedIn = key != null) }
+        }
+
+        // Changes made elsewhere (a title page's watchlist, seen, rating, share or review
+        // buttons...): reload what is loaded. A burst of taps is one reload.
+        viewModelScope.launch {
+            profileRepository.changes.debounce(CHANGE_QUIET_MS).collect { version ->
+                if (version != changesSeen) {
+                    changesSeen = version
+                    reloadChanged()
+                }
+            }
+        }
+    }
+
+    /** Who is signed in (the site gives the app no account id; these together tell accounts apart). */
+    private fun accountKey(user: UserInfo): String =
+        listOf(user.provider.orEmpty(), user.email.orEmpty(), user.name).joinToString("\n")
+
+    /** Signed out, or another account signed in: drop everything of the previous one. */
+    private fun onAccountChanged(signedIn: Boolean) {
+        listOf(watchPager, seenPager, ratedPager, reviewsPager).forEach { it.reset() }
+        userListsJob?.cancel()
+        _userLists.value = PageState()
+        closeList()
+        stale.clear()
+        changesSeen = profileRepository.changes.value
+        if (signedIn) viewModelScope.launch { profileRepository.refreshDefaultShareList() }
+        _account.value++
+    }
+
+    /**
+     * The site's lists changed: reload the sub-tab shown and the open list now (their items stay
+     * on screen meanwhile) and the other loaded sub-tabs when they are shown. Lists not loaded
+     * yet load fresh anyway.
+     */
+    private fun reloadChanged() {
+        val shown = ListTab.entries.getOrNull(selectedTab)
+        val pagers = listOf(
+            ListTab.WATCHLIST to watchPager,
+            ListTab.SEEN to seenPager,
+            ListTab.RATED to ratedPager,
+            ListTab.REVIEWS to reviewsPager
+        )
+        for ((listTab, pager) in pagers) {
+            if (!pager.state.value.loaded && !pager.isBusy) continue
+            if (listTab == shown) pager.refresh() else stale += listTab
+        }
+        if (_userLists.value.loaded) {
+            if (shown == ListTab.LISTS) loadUserLists(refresh = true) else stale += ListTab.LISTS
+        }
+        _selectedList.value?.let { loadListItems(it.id, refresh = true) }
+    }
+
+    /**
+     * A change this screen made and reloads itself: unless something else changed meanwhile,
+     * the change signal has nothing more to reload. Call right after the site accepted it.
+     */
+    private fun ownChangeApplied() {
+        if (profileRepository.changes.value == changesSeen + 1) changesSeen++
     }
 
     fun messageShown() {
@@ -224,15 +316,22 @@ class ListsViewModel @Inject constructor(
         }
     }
 
-    /** Load the first page of a sub-tab's list unless it is already loaded (or failed: Retry). */
+    /**
+     * Load the first page of a sub-tab's list unless it is already loaded (or failed: Retry);
+     * reload it when it changed on the site since it was loaded.
+     */
     fun ensureLoaded(tabIndex: Int) {
-        when (ListTab.entries.getOrNull(tabIndex)) {
-            ListTab.WATCHLIST -> watchPager.start()
-            ListTab.SEEN -> seenPager.start()
-            ListTab.RATED -> ratedPager.start()
-            ListTab.REVIEWS -> reviewsPager.start()
-            ListTab.LISTS -> if (!_userLists.value.loaded && _userLists.value.error == null) loadUserLists()
-            null -> Unit
+        val listTab = ListTab.entries.getOrNull(tabIndex) ?: return
+        val changed = stale.remove(listTab)
+        when (listTab) {
+            ListTab.WATCHLIST -> if (changed) watchPager.refresh() else watchPager.start()
+            ListTab.SEEN -> if (changed) seenPager.refresh() else seenPager.start()
+            ListTab.RATED -> if (changed) ratedPager.refresh() else ratedPager.start()
+            ListTab.REVIEWS -> if (changed) reviewsPager.refresh() else reviewsPager.start()
+            ListTab.LISTS -> when {
+                changed -> loadUserLists(refresh = true)
+                !_userLists.value.loaded && _userLists.value.error == null -> loadUserLists()
+            }
         }
     }
 
@@ -341,6 +440,7 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.createList(name.trim(), privacy)
                 .onSuccess {
+                    ownChangeApplied()
                     _message.value = "Created “${name.trim()}”."
                     loadUserLists(refresh = true)
                 }
@@ -352,6 +452,7 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.deleteList(list.id)
                 .onSuccess {
+                    ownChangeApplied()
                     if (_selectedList.value?.id == list.id) closeList()
                     _message.value = "Deleted “${list.nama}”."
                     loadUserLists(refresh = true)
@@ -364,6 +465,7 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.renameList(list.id, newName.trim())
                 .onSuccess {
+                    ownChangeApplied()
                     if (_selectedList.value?.id == list.id) _selectedList.value = list.copy(nama = newName.trim())
                     loadUserLists(refresh = true)
                 }
@@ -375,6 +477,7 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.submitReview(titleId.toString(), content)
                 .onSuccess {
+                    ownChangeApplied()
                     _message.value = "Review saved."
                     loadReviews(refresh = true)
                 }
@@ -386,6 +489,7 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.deleteReview(titleId.toString())
                 .onSuccess {
+                    ownChangeApplied()
                     _message.value = "Review deleted."
                     loadReviews(refresh = true)
                 }
@@ -411,6 +515,7 @@ class ListsViewModel @Inject constructor(
     private companion object {
         const val KEY_TAB = "lists_tab"
         const val KEY_LIST = "lists_open"
+        const val CHANGE_QUIET_MS = 300L
     }
 }
 
@@ -457,7 +562,9 @@ fun ListsScreen(
     val listGrid = rememberLazyGridState()
     val reviewsList = rememberLazyListState()
 
-    LaunchedEffect(selectedTab) { viewModel.ensureLoaded(selectedTab) }
+    // Again for another account (everything was dropped) while the screen stays on.
+    val account by viewModel.account.collectAsStateWithLifecycle()
+    LaunchedEffect(selectedTab, account) { viewModel.ensureLoaded(selectedTab) }
 
     // Messages from the site (e.g. "Maximum of 10 share lists allowed") and confirmations.
     LaunchedEffect(viewModel, snackbarHostState) {

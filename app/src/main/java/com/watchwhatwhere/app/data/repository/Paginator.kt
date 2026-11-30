@@ -59,8 +59,8 @@ data class PagingState<out T>(
  *    {} or 404, or hasMore=false), never from a page being shorter than usual: the site drops
  *    hidden titles from its blocks of 100.
  *  - A failed page isn't counted: [retry] asks for the same page again.
- *  - [restart] (another type, genre or provider) cancels the request in flight, so a page of
- *    the old list can never be added to the new one.
+ *  - [restart] (another type, genre or provider) and [reset] (another account) cancel the
+ *    request in flight, so a page of the old list can never be added to the new one.
  *  - A page that adds nothing new (all its titles filtered out or already shown) is followed
  *    by the next one at once, since the user can't scroll further to ask for it.
  *
@@ -131,6 +131,18 @@ class Paginator<T, K>(
             f != null -> load(f.index, f.refresh)
             pages.isEmpty() -> load(0, refresh = false)
         }
+    }
+
+    /**
+     * Forget the list (e.g. another account signed in): cancel the request in flight and go back
+     * to the state before the first [start], which then loads the list again from page 0.
+     */
+    fun reset() {
+        cancelInFlight()
+        pages.clear()
+        pageSavedAt.clear()
+        failed = null
+        _state.value = PagingState()
     }
 
     /** Stop the request in flight (the list stays as it is). */
