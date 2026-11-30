@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -62,6 +63,7 @@ import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
 import com.watchwhatwhere.app.ui.LocalWebSignInLauncher
 import com.watchwhatwhere.app.ui.SiteLinks
+import com.watchwhatwhere.app.ui.TestTags
 import com.watchwhatwhere.app.ui.openWebPage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -180,7 +182,10 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Surface(
+        modifier = Modifier.fillMaxSize().testTag(TestTags.LOGIN_SCREEN),
+        color = MaterialTheme.colorScheme.background
+    ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
@@ -217,16 +222,16 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
                     Spacer(Modifier.height(32.dp))
 
                     if (viewModel.isEnabled("google")) {
-                        ProviderButton("Continue with Google", Color.White, Color(0xFF1F1F1F), !busy) { signInWithGoogle() }
+                        ProviderButton("google", "Continue with Google", Color.White, Color(0xFF1F1F1F), !busy) { signInWithGoogle() }
                     }
                     if (viewModel.isEnabled("microsoft")) {
-                        ProviderButton("Continue with Microsoft", Color(0xFF2F2F2F), Color.White, !busy) { signInOnWeb("microsoft") }
+                        ProviderButton("microsoft", "Continue with Microsoft", Color(0xFF2F2F2F), Color.White, !busy) { signInOnWeb("microsoft") }
                     }
                     if (viewModel.isEnabled("facebook")) {
-                        ProviderButton("Continue with Facebook", Color(0xFF1877F2), Color.White, !busy) { signInOnWeb("facebook") }
+                        ProviderButton("facebook", "Continue with Facebook", Color(0xFF1877F2), Color.White, !busy) { signInOnWeb("facebook") }
                     }
                     if (viewModel.isEnabled("discord")) {
-                        ProviderButton("Continue with Discord", Color(0xFF5865F2), Color.White, !busy) { signInOnWeb("discord") }
+                        ProviderButton("discord", "Continue with Discord", Color(0xFF5865F2), Color.White, !busy) { signInOnWeb("discord") }
                     }
 
                     message?.let {
@@ -284,6 +289,7 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
 
 @Composable
 private fun ProviderButton(
+    provider: String,
     text: String,
     container: Color,
     content: Color,
@@ -296,7 +302,8 @@ private fun ProviderButton(
         modifier = Modifier
             .padding(bottom = 12.dp)
             .fillMaxWidth()
-            .heightIn(min = 52.dp),
+            .heightIn(min = 52.dp)
+            .testTag(TestTags.LOGIN_PROVIDER_PREFIX + provider),
         shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = content)
     ) {

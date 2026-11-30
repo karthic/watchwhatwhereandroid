@@ -56,12 +56,12 @@ data class ProviderPrefsUiState(
     val error: Throwable? = null
 ) {
     val costCounts: Map<String, Int>
-        get() = providers.groupBy { it.provider.viewcost }
+        get() = providers.groupBy { it.provider.viewcost ?: "other" }
             .mapValues { it.value.size }
     
     val filteredProviders: List<ProviderWithPref>
         get() = providers
-            .filter { it.provider.viewcost == selectedCost }
+            .filter { (it.provider.viewcost ?: "other") == selectedCost }
             .sortedWith(compareBy {
                 when (it.status) {
                     "prio" -> 0
