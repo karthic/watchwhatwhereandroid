@@ -26,6 +26,7 @@ object SiteLinks {
     /** The site's single contact form (Cloudflare Turnstile runs fine in the browser). */
     val contact: String = SITE_BASE_URL + "contact"
     /** Request Deletion: account deletion, or a title/artist removal request. */
+    const val REQUEST_DELETION_PATH = "/delete"
     val requestDeletion: String = SITE_BASE_URL + "delete"
 }
 

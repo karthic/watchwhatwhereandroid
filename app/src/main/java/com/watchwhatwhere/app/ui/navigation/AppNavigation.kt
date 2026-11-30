@@ -52,6 +52,7 @@ import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.net.ConnectivityObserver
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
+import com.watchwhatwhere.app.data.repository.WebHandoff
 import com.watchwhatwhere.app.ui.SiteLinks
 import com.watchwhatwhere.app.ui.openWebPage
 import com.watchwhatwhere.app.ui.screens.AccountScreen
@@ -117,6 +118,7 @@ private val SignInTab = Tab(Screen.Login.route, "Sign in", Icons.AutoMirrored.Fi
 class AppNavigationViewModel @Inject constructor(
     private val configRepository: MobileConfigRepository,
     private val authRepository: AuthRepository,
+    private val webHandoff: WebHandoff,
     connectivity: ConnectivityObserver
 ) : ViewModel() {
 
@@ -145,6 +147,11 @@ class AppNavigationViewModel @Inject constructor(
             } else {
                 null
             }
+    }
+
+    /** Open a site page signed in as the app's account (one-time /app-web link), or plain. */
+    fun openSignedIn(path: String, open: (String) -> Unit) {
+        viewModelScope.launch { open(webHandoff.urlFor(path)) }
     }
 
     fun logout(done: () -> Unit) {
@@ -246,7 +253,8 @@ fun AppNavigation(
                         }
                     }
                 },
-                openWeb = { context.openWebPage(it) }
+                openWeb = { context.openWebPage(it) },
+                openSignedIn = { path -> viewModel.openSignedIn(path) { context.openWebPage(it) } }
             )
         }
     }
@@ -258,7 +266,8 @@ private fun AppNavHost(
     navController: NavHostController,
     authState: AuthState,
     onLogout: () -> Unit,
-    openWeb: (String) -> Unit
+    openWeb: (String) -> Unit,
+    openSignedIn: (String) -> Unit
 ) {
     NavHost(navController = navController, startDestination = Screen.Home.route, modifier = modifier) {
         composable(Screen.Home.route) {
@@ -293,7 +302,8 @@ private fun AppNavHost(
                     offline = user.offline,
                     onLogout = onLogout,
                     onProviderPrefsClick = { navController.navigate(Screen.ProviderPrefs.route) },
-                    onRequestDeletion = { openWeb(SiteLinks.requestDeletion) },
+                    // Signed in on the site in the browser tab, so the request goes straight on.
+                    onRequestDeletion = { openSignedIn(SiteLinks.REQUEST_DELETION_PATH) },
                     onHelp = { openWeb(SiteLinks.contact) },
                     onPrivacy = { openWeb(SiteLinks.privacy) },
                     onTerms = { openWeb(SiteLinks.terms) }
