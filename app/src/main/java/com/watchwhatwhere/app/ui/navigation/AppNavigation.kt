@@ -3,6 +3,7 @@ package com.watchwhatwhere.app.ui.navigation
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -32,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +44,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -55,6 +59,7 @@ import com.watchwhatwhere.app.data.net.ConnectivityObserver
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
 import com.watchwhatwhere.app.data.repository.WebHandoff
+import com.watchwhatwhere.app.data.repository.accountKey
 import com.watchwhatwhere.app.ui.SiteLinks
 import com.watchwhatwhere.app.ui.openWebPage
 import com.watchwhatwhere.app.ui.screens.AccountScreen
@@ -70,9 +75,12 @@ import com.watchwhatwhere.app.ui.screens.ProvidersScreen
 import com.watchwhatwhere.app.ui.screens.SearchScreen
 import com.watchwhatwhere.app.ui.screens.TitleDetailScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -127,6 +135,16 @@ class AppNavigationViewModel @Inject constructor(
     val authState: StateFlow<AuthState> = authRepository.authState
     val isOnline: StateFlow<Boolean> = connectivity.isOnline
 
+    /**
+     * Someone was signed in when the app started: while the first session check is out
+     * ([AuthState.Unknown]) the bar shows the signed-in tabs, so it doesn't flicker.
+     */
+    val signedInAtStart: Boolean = authRepository.hasRememberedUser()
+
+    private val _pagesToOpen = Channel<String>(Channel.BUFFERED)
+    /** Site pages to open in the browser, for the activity showing when they're ready. */
+    val pagesToOpen: Flow<String> = _pagesToOpen.receiveAsFlow()
+
     private val _forceUpdateUrl = MutableStateFlow<String?>(null)
     /** Non-null when this version is below the server's minVersion: the app must be updated. */
     val forceUpdateUrl: StateFlow<String?> = _forceUpdateUrl.asStateFlow()
@@ -152,8 +170,8 @@ class AppNavigationViewModel @Inject constructor(
     }
 
     /** Open a site page signed in as the app's account (one-time /app-web link), or plain. */
-    fun openSignedIn(path: String, open: (String) -> Unit) {
-        viewModelScope.launch { open(webHandoff.urlFor(path)) }
+    fun openSignedIn(path: String) {
+        viewModelScope.launch { _pagesToOpen.send(webHandoff.urlFor(path)) }
     }
 
     fun logout(done: () -> Unit) {
@@ -171,6 +189,9 @@ fun NavHostController.navigateToArtist(artistId: Long) = navigate(Screen.Artist.
 /** Every bottom-bar destination (signed in or not). */
 private val TabRoutes = setOf(Screen.Home.route, Screen.Providers.route, Screen.Lists.route, Screen.Account.route, Screen.Login.route)
 
+/** Tabs that exist only signed in: everything in them belongs to the account. */
+private val AccountTabRoutes = setOf(Screen.Lists.route, Screen.Account.route)
+
 /** Switch bottom-bar tabs the standard way: one copy of each tab, its state kept. */
 private fun NavHostController.navigateToTab(route: String) {
     navigate(route) {
@@ -178,6 +199,29 @@ private fun NavHostController.navigateToTab(route: String) {
         launchSingleTop = true
         restoreState = true
     }
+}
+
+/** Replace the current tab's screens with [route]'s tab, without keeping them. */
+private fun NavHostController.replaceTab(route: String) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id)
+        launchSingleTop = true
+    }
+}
+
+/**
+ * The signed-in account ended or changed: drop its screens so none of them (or their
+ * ViewModels) is ever restored. The saved stacks of the Lists, Account (with Streaming
+ * services) and Providers tabs are cleared; if [currentTab] is a signed-in-only tab, its
+ * screens are replaced by Sign in, or by Home when another account is signed in.
+ */
+private fun NavHostController.forgetAccountScreens(currentTab: String, signedIn: Boolean) {
+    for (route in listOf(Screen.Lists.route, Screen.Account.route, Screen.Providers.route)) {
+        // By id: clearBackStack(route) for a tab with nothing saved also drops the mark that
+        // Home had nothing saved, and Home would then restore another tab's screens.
+        graph.findNode(route)?.let { clearBackStack(it.id) }
+    }
+    if (currentTab in AccountTabRoutes) replaceTab(if (signedIn) Screen.Home.route else Screen.Login.route)
 }
 
 @Composable
@@ -202,11 +246,19 @@ fun AppNavigation(
         if (authState is AuthState.Authenticated && currentDestination?.route == Screen.Login.route) {
             navController.navigate(Screen.Home.route) {
                 popUpTo(Screen.Login.route) { inclusive = true }
+                // Home is under Sign in: back to it, not a second Home on top.
+                launchSingleTop = true
             }
         }
     }
 
-    val signedIn = authState is AuthState.Authenticated
+    // Pages opened with the current activity (the request may finish after a rotation).
+    LaunchedEffect(viewModel, context) {
+        viewModel.pagesToOpen.collect { context.openWebPage(it) }
+    }
+
+    val signedIn = authState is AuthState.Authenticated ||
+        (authState is AuthState.Unknown && viewModel.signedInAtStart)
     val tabs = if (signedIn) listOf(HomeTab, ProvidersTab, ListsTab, AccountTab) else listOf(HomeTab, ProvidersTab, SignInTab)
 
     // The tab the user is in: a tab's own screen, or, on a screen opened from a tab (a title,
@@ -216,6 +268,27 @@ fun AppNavigation(
     val activeTab = currentRoute?.takeIf { it in TabRoutes } ?: lastTab
     LaunchedEffect(currentRoute) {
         if (currentRoute != null && currentRoute in TabRoutes) lastTab = currentRoute
+    }
+
+    // The account last seen signed in (saved with the navigation state, so it also covers a
+    // restore after the app was killed). When it signs out, its session ends on the server or
+    // another account signs in, none of its screens may come back.
+    var lastAccount by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(authState) {
+        val account = when (val state = authState) {
+            AuthState.Unknown -> return@LaunchedEffect // not known yet: no change
+            AuthState.Unauthenticated -> null
+            is AuthState.Authenticated -> accountKey(state.user)
+        }
+        val previous = lastAccount
+        lastAccount = account
+        if (previous != null && previous != account) {
+            val route = navController.currentBackStackEntry?.destination?.route
+            navController.forgetAccountScreens(
+                currentTab = route?.takeIf { it in TabRoutes } ?: lastTab,
+                signedIn = account != null
+            )
+        }
     }
 
     // Each screen handles the status bar itself (top app bars, backdrops drawn behind it); the
@@ -276,7 +349,7 @@ fun AppNavigation(
                     }
                 },
                 openWeb = { context.openWebPage(it) },
-                openSignedIn = { path -> viewModel.openSignedIn(path) { context.openWebPage(it) } }
+                openSignedIn = { path -> viewModel.openSignedIn(path) }
             )
         }
     }
@@ -308,20 +381,21 @@ private fun AppNavHost(
             ProvidersScreen(onTitleClick = { navController.navigateToTitle(it) })
         }
 
-        composable(Screen.Lists.route) {
-            if (authState is AuthState.Authenticated) {
-                ListsScreen(onTitleClick = { navController.navigateToTitle(it) })
-            } else {
-                LaunchedEffect(Unit) { navController.navigateToTab(Screen.Login.route) }
+        // Signed-in-only tabs. While the session check is out (startup, or a restore after the
+        // app was killed) they wait for it; only a known signed-out state sends to Sign in.
+        composable(Screen.Lists.route) { entry ->
+            when (authState) {
+                is AuthState.Authenticated -> ListsScreen(onTitleClick = { navController.navigateToTitle(it) })
+                AuthState.Unknown -> SessionCheckProgress()
+                AuthState.Unauthenticated -> RedirectToSignIn(navController, entry)
             }
         }
 
-        composable(Screen.Account.route) {
-            val user = (authState as? AuthState.Authenticated)
-            if (user != null) {
-                AccountScreen(
-                    userInfo = user.user,
-                    offline = user.offline,
+        composable(Screen.Account.route) { entry ->
+            when (val state = authState) {
+                is AuthState.Authenticated -> AccountScreen(
+                    userInfo = state.user,
+                    offline = state.offline,
                     onLogout = onLogout,
                     onProviderPrefsClick = { navController.navigate(Screen.ProviderPrefs.route) },
                     // Signed in on the site in the browser tab, so the request goes straight on.
@@ -330,8 +404,8 @@ private fun AppNavHost(
                     onPrivacy = { openWeb(SiteLinks.privacy) },
                     onTerms = { openWeb(SiteLinks.terms) }
                 )
-            } else {
-                LaunchedEffect(Unit) { navController.navigateToTab(Screen.Login.route) }
+                AuthState.Unknown -> SessionCheckProgress()
+                AuthState.Unauthenticated -> RedirectToSignIn(navController, entry)
             }
         }
 
@@ -399,5 +473,24 @@ private fun AppNavHost(
         composable(Screen.ProviderPrefs.route) {
             ProviderPrefsScreen(onBackClick = { navController.popBackStack() })
         }
+    }
+}
+
+@Composable
+private fun SessionCheckProgress() {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator()
+    }
+}
+
+/**
+ * A signed-in-only tab with nobody signed in: show Sign in instead, without keeping the tab's
+ * screens (they were the old account's). Only from the screen on top: a tab still fading out
+ * (e.g. after Sign out went to Home) must not navigate again.
+ */
+@Composable
+private fun RedirectToSignIn(navController: NavHostController, entry: NavBackStackEntry) {
+    LaunchedEffect(entry) {
+        if (navController.currentBackStackEntry?.id == entry.id) navController.replaceTab(Screen.Login.route)
     }
 }

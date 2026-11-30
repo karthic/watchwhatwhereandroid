@@ -20,12 +20,10 @@ class WebHandoff @Inject constructor(
     suspend fun urlFor(path: String): String {
         val plain = SITE_BASE_URL.trimEnd('/') + path
         if (auth.authState.value !is AuthState.Authenticated) return plain
-        return try {
-            val body = api.webMint(app = BuildConfig.APP_LOGIN_APP, next = path).body()
-            val url = body?.url
-            if (body?.ok == true && url != null && url.startsWith(SITE_BASE_URL + "app-web?t=")) url else plain
-        } catch (e: Exception) {
-            plain
-        }
+        // A failed request falls back to the plain page, but a cancelled one stays cancelled:
+        // the screen that asked is gone, so nothing should open.
+        val body = resultOf { api.webMint(app = BuildConfig.APP_LOGIN_APP, next = path).body() }.getOrNull()
+        val url = body?.url
+        return if (body?.ok == true && url != null && url.startsWith(SITE_BASE_URL + "app-web?t=")) url else plain
     }
 }
