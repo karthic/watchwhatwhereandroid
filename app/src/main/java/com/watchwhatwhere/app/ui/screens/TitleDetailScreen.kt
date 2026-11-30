@@ -61,10 +61,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -192,11 +194,15 @@ sealed interface OwnReviewChange {
     data object Deleted : OwnReviewChange
 }
 
-/** A report being written: the review, the reason picked, and [sending] while the site answers. */
+/**
+ * A report being written: the review, the reason picked, [sending] while the site answers, and
+ * [error] when the last Send failed (the dialog stays open to try again).
+ */
 data class ReviewReportState(
     val review: Review,
     val reason: ReviewReportReason? = null,
-    val sending: Boolean = false
+    val sending: Boolean = false,
+    val error: String? = null
 )
 
 /** A one-off message for the Snackbar, with an optional action (e.g. Undo). */
@@ -756,22 +762,27 @@ class TitleDetailViewModel @Inject constructor(
         if (_report.value?.sending != true) _report.value = null
     }
 
-    /** Send the report; the Snackbar says how it went (the site's own words when it refuses). */
+    /**
+     * Send the report. Sent: the dialog closes and the Snackbar thanks the user. Failed: the
+     * dialog stays open with the reason (the site's own words when it refuses), to try again.
+     */
     fun sendReport() {
         val state = _report.value ?: return
         val reason = state.reason ?: return
         if (state.sending || currentTitleId <= 0) return
-        _report.value = state.copy(sending = true)
+        _report.value = state.copy(sending = true, error = null)
         reportJob = viewModelScope.launch {
-            val result = profileRepository.reportReview(currentTitleId, state.review, reason)
-            _report.value = null
-            val text = result.fold(
-                onSuccess = { "Thanks. We'll review this report." },
+            profileRepository.reportReview(currentTitleId, state.review, reason).fold(
+                onSuccess = {
+                    _report.value = null
+                    _messages.trySend(DetailMessage("Thanks. We'll review this report."))
+                },
                 onFailure = { e ->
-                    if (e is ServerMessageException) e.userMessage() else "Couldn't send your report. ${e.userMessage()}"
+                    val text = if (e is ServerMessageException) e.userMessage()
+                        else "Couldn't send your report. ${e.userMessage()}"
+                    _report.update { it?.copy(sending = false, error = text) }
                 }
             )
-            _messages.trySend(DetailMessage(text))
         }
     }
 
@@ -2275,6 +2286,16 @@ private fun ReportReasonDialog(
                             Text(reason.label, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
+                }
+                state.error?.let { error ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        // Read out when it appears.
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
                 }
             }
         },

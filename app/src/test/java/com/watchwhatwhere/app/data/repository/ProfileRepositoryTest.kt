@@ -54,7 +54,7 @@ class ProfileRepositoryTest {
     @Test
     fun everyAcceptedChangeMovesTheSignal() = runTest {
         val repo = repository()
-        assertEquals(0, repo.changes.value)
+        assertEquals(ProfileChanges(), repo.changes.value)
         assertTrue(repo.tagTitle("1", "list").isSuccess)
         assertTrue(repo.tagTitle("1", "star", extras = mapOf("star" to "4")).isSuccess)
         assertTrue(repo.submitReview("1", "Good").isSuccess)
@@ -64,7 +64,31 @@ class ProfileRepositoryTest {
         assertTrue(repo.removeFromList("5", "1").isSuccess)
         assertTrue(repo.renameList("5", "Ours").isSuccess)
         assertTrue(repo.deleteList("5").isSuccess)
-        assertEquals(9, repo.changes.value)
+        assertEquals(ProfileChanges(tags = 2, reviews = 2, lists = 5), repo.changes.value)
+        assertEquals(9, repo.changes.value.total)
+    }
+
+    @Test
+    fun everyChangeSaysWhatItTouched() = runTest {
+        val repo = repository()
+        val start = repo.changes.value
+        assertTrue(repo.tagTitle("1", "seen").isSuccess)
+        assertEquals(setOf(ProfileChange.TAGS), repo.changes.value.kindsSince(start))
+        val afterSeen = repo.changes.value
+        assertTrue(repo.submitReview("1", "Good").isSuccess)
+        // A review can't change the watchlist, seen or rated lists.
+        assertEquals(setOf(ProfileChange.REVIEWS), repo.changes.value.kindsSince(afterSeen))
+        val afterReview = repo.changes.value
+        // A share goes to the default share list (a custom list), not to the tags.
+        assertTrue(repo.shareTitle("1").isSuccess)
+        assertTrue(repo.tagTitle("1", "share", "del").isSuccess)
+        assertTrue(repo.renameList("5", "Ours").isSuccess)
+        assertEquals(setOf(ProfileChange.LISTS), repo.changes.value.kindsSince(afterReview))
+        assertEquals(ProfileChanges(tags = 1, reviews = 1, lists = 3), repo.changes.value)
+        assertEquals(
+            setOf(ProfileChange.TAGS, ProfileChange.REVIEWS, ProfileChange.LISTS),
+            repo.changes.value.kindsSince(start)
+        )
     }
 
     @Test
@@ -77,7 +101,7 @@ class ProfileRepositoryTest {
         reply = { "" }
         assertTrue(repo.tagTitle("1", "seen").exceptionOrNull() is NotSignedInException)
         assertTrue(repo.submitReview("1", "Good").exceptionOrNull() is NotSignedInException)
-        assertEquals(0, repo.changes.value)
+        assertEquals(ProfileChanges(), repo.changes.value)
     }
 
     @Test
@@ -87,7 +111,7 @@ class ProfileRepositoryTest {
         assertTrue(repo.getUserLists().isSuccess)
         reply = { "[]" }
         assertTrue(repo.getTags("1").isSuccess)
-        assertEquals(0, repo.changes.value)
+        assertEquals(ProfileChanges(), repo.changes.value)
     }
 
     // ── reporting a review ────────────────────────────────────────────────
@@ -103,7 +127,7 @@ class ProfileRepositoryTest {
             ),
             sent.single()
         )
-        assertEquals(0, repo.changes.value)
+        assertEquals(ProfileChanges(), repo.changes.value)
     }
 
     @Test

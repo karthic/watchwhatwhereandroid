@@ -154,6 +154,13 @@ class AppNavigationViewModel @Inject constructor(
     /** Non-null when this version is below the server's minVersion: the app must be updated. */
     val forceUpdateUrl: StateFlow<String?> = _forceUpdateUrl.asStateFlow()
 
+    private val _signingOut = MutableStateFlow(false)
+    /**
+     * Sign out is running: it can wait for a session check in flight (startup), so the Account
+     * screen shows progress meanwhile and ignores more taps on Sign out.
+     */
+    val signingOut: StateFlow<Boolean> = _signingOut.asStateFlow()
+
     init {
         viewModelScope.launch {
             configRepository.loadLocal()
@@ -179,10 +186,17 @@ class AppNavigationViewModel @Inject constructor(
         viewModelScope.launch { _pagesToOpen.send(webHandoff.urlFor(path)) }
     }
 
+    /** Sign out (a tap while one is running is ignored), then [done]. */
     fun logout(done: () -> Unit) {
+        if (_signingOut.value) return
+        _signingOut.value = true
         viewModelScope.launch {
-            authRepository.logout()
-            done()
+            try {
+                authRepository.logout()
+                done()
+            } finally {
+                _signingOut.value = false
+            }
         }
     }
 }
@@ -238,6 +252,7 @@ fun AppNavigation(
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val forceUpdateUrl by viewModel.forceUpdateUrl.collectAsStateWithLifecycle()
+    val signingOut by viewModel.signingOut.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
 
@@ -349,6 +364,7 @@ fun AppNavigation(
                 modifier = if (isOnline) Modifier else Modifier.consumeWindowInsets(WindowInsets.statusBars),
                 navController = navController,
                 authState = authState,
+                signingOut = signingOut,
                 onLogout = {
                     viewModel.logout {
                         navController.navigate(Screen.Home.route) {
@@ -368,6 +384,7 @@ private fun AppNavHost(
     modifier: Modifier,
     navController: NavHostController,
     authState: AuthState,
+    signingOut: Boolean,
     onLogout: () -> Unit,
     openWeb: (String) -> Unit,
     openSignedIn: (String) -> Unit
@@ -408,6 +425,7 @@ private fun AppNavHost(
                 is AuthState.Authenticated -> AccountScreen(
                     userInfo = state.user,
                     offline = state.offline,
+                    signingOut = signingOut,
                     onLogout = onLogout,
                     onProviderPrefsClick = { navController.navigate(Screen.ProviderPrefs.route) },
                     // Signed in on the site in the browser tab, so the request goes straight on.

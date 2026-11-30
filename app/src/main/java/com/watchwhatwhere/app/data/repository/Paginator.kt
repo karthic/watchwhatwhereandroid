@@ -20,7 +20,7 @@ data class PagingState<out T>(
     val isLoadingFirstPage: Boolean = false,
     /** The next page is loading: a spinner at the end of the list. */
     val isLoadingMore: Boolean = false,
-    /** Pull-to-refresh is reloading the list; the current items stay until it arrives. */
+    /** The list is loading again (pull to refresh, or [Paginator.reloadLoaded]); the current items stay until it arrives. */
     val isRefreshing: Boolean = false,
     /** At least one page has been loaded (so an empty [items] means "nothing in this list"). */
     val loaded: Boolean = false,
@@ -61,6 +61,9 @@ data class PagingState<out T>(
  *  - A failed page isn't counted: [retry] asks for the same page again.
  *  - [restart] (another type, genre or provider) and [reset] (another account) cancel the
  *    request in flight, so a page of the old list can never be added to the new one.
+ *  - [reloadLoaded] (the list changed on the site) loads the pages shown again and swaps them
+ *    in at once, so the user keeps their place; [refresh] (pull to refresh) starts again from
+ *    the first page.
  *  - A page that adds nothing new (all its titles filtered out or already shown) is followed
  *    by the next one at once, since the user can't scroll further to ask for it.
  *
@@ -70,7 +73,9 @@ class Paginator<T, K>(
     private val scope: CoroutineScope,
     private val keyOf: (T) -> K,
     private var loader: ((pageIndex: Int) -> Flow<Resource<PageOf<T>>>)? = null,
-    private val maxEmptyPagesInARow: Int = 5
+    private val maxEmptyPagesInARow: Int = 5,
+    /** At most this many pages are loaded again by [reloadLoaded] (one request each). */
+    private val maxReloadPages: Int = 6
 ) {
     private val _state = MutableStateFlow(PagingState<T>())
     val state: StateFlow<PagingState<T>> = _state.asStateFlow()
@@ -81,7 +86,8 @@ class Paginator<T, K>(
     private var generation = 0
     private var failed: Failure? = null
 
-    private data class Failure(val index: Int, val refresh: Boolean)
+    /** What failed: page [index] ([refresh]: as a pull to refresh), or a [reloadLoaded]. */
+    private data class Failure(val index: Int, val refresh: Boolean, val reload: Boolean = false)
 
     /** True while a page request is running. */
     val isBusy: Boolean get() = job?.isActive == true
@@ -117,6 +123,64 @@ class Paginator<T, K>(
         load(0, refresh = true)
     }
 
+    /**
+     * The list changed on the site (e.g. a title marked seen on its page): load again the pages
+     * shown, at most [maxReloadPages] of them, and swap the new items in at once, so the list
+     * keeps its length and the user their place. The items shown stay until then
+     * ([PagingState.isRefreshing]). Past the cap the list ends at the reloaded pages and Load
+     * more continues from there. It stops at the list's end (an empty page or hasMore=false).
+     * A failure keeps the items shown and offers Retry (which reloads again), as [refresh] does.
+     * A [restart], [reset], [refresh] or [cancel] meanwhile wins: nothing is swapped in then.
+     * With nothing loaded yet it is [refresh].
+     */
+    fun reloadLoaded() {
+        val pageLoader = loader ?: return
+        if (pages.isEmpty()) {
+            refresh()
+            return
+        }
+        val pageCount = minOf(pages.size, maxReloadPages.coerceAtLeast(1))
+        cancelInFlight()
+        val gen = generation
+        failed = null
+        _state.update { it.copy(isLoadingFirstPage = false, isLoadingMore = false, isRefreshing = true, error = null) }
+        job = scope.launch {
+            val fresh = ArrayList<FreshPage<T>>(pageCount)
+            for (index in 0 until pageCount) {
+                val result = fetchFresh(pageLoader, index, gen)
+                if (gen != generation) return@launch
+                val page = result.getOrElse { e ->
+                    fail(0, refresh = true, error = e, reload = true)
+                    return@launch
+                }
+                fresh += page
+                if (page.isLast) break
+            }
+            val endReached = fresh.last().isLast
+            pages.clear()
+            pageSavedAt.clear()
+            fresh.forEach {
+                pages.add(it.items)
+                pageSavedAt.add(it.savedAt)
+            }
+            val items = flatItems()
+            _state.update {
+                it.copy(
+                    items = items,
+                    savedAt = pageSavedAt.filterNotNull().minOrNull(),
+                    loaded = true,
+                    endReached = endReached,
+                    error = null,
+                    isLoadingFirstPage = false,
+                    isLoadingMore = false,
+                    isRefreshing = false
+                )
+            }
+            // Everything reloaded was filtered out: the user can't scroll to ask for more.
+            if (items.isEmpty() && !endReached) load(pages.size, refresh = false)
+        }
+    }
+
     /** The user is near the end of the list: load the next page if there is one. */
     fun loadMore() {
         if (!_state.value.canLoadMore || isBusy) return
@@ -128,6 +192,7 @@ class Paginator<T, K>(
         if (isBusy) return
         val f = failed
         when {
+            f?.reload == true -> reloadLoaded()
             f != null -> load(f.index, f.refresh)
             pages.isEmpty() -> load(0, refresh = false)
         }
@@ -240,6 +305,34 @@ class Paginator<T, K>(
         }
     }
 
+    /** A page fetched by [reloadLoaded], not shown yet. */
+    private class FreshPage<I>(val items: List<I>, val savedAt: Long?, val isLast: Boolean)
+
+    /**
+     * One page for [reloadLoaded], as the site sends it now: a saved copy shown first is skipped
+     * (the list on screen is newer), and a saved copy because the site couldn't be reached is a
+     * failure, as in a refresh.
+     */
+    private suspend fun fetchFresh(
+        pageLoader: (Int) -> Flow<Resource<PageOf<T>>>,
+        index: Int,
+        gen: Int
+    ): Result<FreshPage<T>> {
+        var last: Resource<PageOf<T>>? = null
+        pageLoader(index).collect { r -> if (gen == generation) last = r }
+        return when (val r = last) {
+            is Resource.Data ->
+                if (r.refreshing || r.refreshError != null) {
+                    Result.failure(r.refreshError ?: IllegalStateException("The page didn't load."))
+                } else {
+                    Result.success(FreshPage(r.value.items, r.savedAt, r.value.isLast))
+                }
+            is Resource.NotAvailable -> Result.success(FreshPage(emptyList(), null, isLast = true))
+            is Resource.Failed -> Result.failure(r.error)
+            Resource.Loading, null -> Result.failure(IllegalStateException("The page didn't load."))
+        }
+    }
+
     private fun apply(index: Int, items: List<T>, savedAt: Long?, replaceAll: Boolean) {
         if (replaceAll) {
             pages.clear()
@@ -252,9 +345,7 @@ class Paginator<T, K>(
             pages.add(items)
             pageSavedAt.add(savedAt)
         }
-        val seen = HashSet<K>()
-        val flat = ArrayList<T>(pages.sumOf { it.size })
-        for (page in pages) for (item in page) if (seen.add(keyOf(item))) flat.add(item)
+        val flat = flatItems()
         _state.update {
             it.copy(
                 items = flat,
@@ -264,8 +355,16 @@ class Paginator<T, K>(
         }
     }
 
-    private fun fail(index: Int, refresh: Boolean, error: Throwable) {
-        failed = Failure(index, refresh)
+    /** Every loaded page in order, each item once (the first copy wins). */
+    private fun flatItems(): List<T> {
+        val seen = HashSet<K>()
+        val flat = ArrayList<T>(pages.sumOf { it.size })
+        for (page in pages) for (item in page) if (seen.add(keyOf(item))) flat.add(item)
+        return flat
+    }
+
+    private fun fail(index: Int, refresh: Boolean, error: Throwable, reload: Boolean = false) {
+        failed = Failure(index, refresh, reload)
         _state.update {
             it.copy(error = error, isLoadingFirstPage = false, isLoadingMore = false, isRefreshing = false)
         }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,12 +60,14 @@ import com.watchwhatwhere.app.data.model.UserInfo
 /**
  * Account: who is signed in, streaming-service preferences, sign out, and account deletion
  * (Google Play requires an in-app way to request it; it opens the site's Request Deletion page).
+ * While [signingOut], Sign out shows progress and takes no more taps.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountScreen(
     userInfo: UserInfo,
     offline: Boolean,
+    signingOut: Boolean,
     onLogout: () -> Unit,
     onProviderPrefsClick: () -> Unit,
     onRequestDeletion: () -> Unit,
@@ -145,7 +149,14 @@ fun AccountScreen(
                 AccountRow(Icons.Filled.Policy, "Privacy policy", null, external = true, onClick = onPrivacy)
                 AccountRow(Icons.Filled.Description, "Terms of service", null, external = true, onClick = onTerms)
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                AccountRow(Icons.AutoMirrored.Filled.Logout, "Sign out", null, onClick = { confirmLogout = true })
+                AccountRow(
+                    Icons.AutoMirrored.Filled.Logout,
+                    if (signingOut) "Signing out…" else "Sign out",
+                    null,
+                    enabled = !signingOut,
+                    busy = signingOut,
+                    onClick = { confirmLogout = true }
+                )
                 AccountRow(
                     Icons.Filled.DeleteForever,
                     "Delete account",
@@ -172,7 +183,21 @@ fun AccountScreen(
             title = { Text("Sign out?") },
             text = { Text("Your lists and ratings stay on your account. Sign in again any time.") },
             confirmButton = {
-                TextButton(onClick = { confirmLogout = false; onLogout() }) { Text("Sign out") }
+                TextButton(
+                    onClick = {
+                        confirmLogout = false
+                        onLogout()
+                    },
+                    enabled = !signingOut
+                ) {
+                    if (signingOut) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Signing out…")
+                    } else {
+                        Text("Sign out")
+                    }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { confirmLogout = false }) { Text("Cancel") }
@@ -188,19 +213,32 @@ private fun AccountRow(
     subtitle: String?,
     external: Boolean = false,
     destructive: Boolean = false,
+    enabled: Boolean = true,
+    /** Its action is running: a small progress indicator at the end. */
+    busy: Boolean = false,
     onClick: () -> Unit
 ) {
-    val color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    val base = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    val color = if (enabled) base else base.copy(alpha = DISABLED_ALPHA)
     ListItem(
         headlineContent = { Text(title, color = color) },
         supportingContent = subtitle?.let { { Text(it) } },
         leadingContent = { Icon(icon, contentDescription = null, tint = color) },
-        trailingContent = if (external) {
-            { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Opens in browser") }
-        } else null,
+        trailingContent = when {
+            busy -> {
+                { CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp) }
+            }
+            external -> {
+                { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Opens in browser") }
+            }
+            else -> null
+        },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     )
 }
+
+/** Material's opacity for disabled content. */
+private const val DISABLED_ALPHA = 0.38f

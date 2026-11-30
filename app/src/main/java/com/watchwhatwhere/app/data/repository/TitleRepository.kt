@@ -78,9 +78,11 @@ class TitleRepository @Inject constructor(
 
     private val _providerPrefsVersion = MutableStateFlow(0)
     /**
-     * Goes up by one after every streaming-service preference change the site accepted
-     * ([setProviderPref], [deleteProviderPref]): an open title page then fetches the
-     * preferences again instead of waiting for its usual refresh.
+     * Goes up when a streaming-service preference change is sent ([setProviderPref],
+     * [deleteProviderPref]) and again when the site accepted it: an open title page then
+     * fetches the preferences again instead of waiting for its usual refresh. The bump on
+     * sending covers a change whose screen was closed before the answer came (the request is
+     * cancelled then, but the site may still have applied it).
      */
     val providerPrefsVersion: StateFlow<Int> = _providerPrefsVersion.asStateFlow()
 
@@ -261,18 +263,16 @@ class TitleRepository @Inject constructor(
     }
 
     /** Set a streaming-service preference ("prio" or "hide"); fails with the site's message when refused. */
-    suspend fun setProviderPref(source: String, status: String): Result<Unit> = resultOf {
+    suspend fun setProviderPref(source: String, status: String): Result<Unit> = changingPrefs {
         SiteJson.actionReply(
             api.postAction(mapOf("func" to "provpref", "do" to "put", "source" to source, "status" to status)).string()
         )
-        Unit
-    }.onSuccess { prefsChanged() }
+    }
 
     /** Reset a streaming-service preference to the default. */
-    suspend fun deleteProviderPref(source: String): Result<Unit> = resultOf {
+    suspend fun deleteProviderPref(source: String): Result<Unit> = changingPrefs {
         SiteJson.actionReply(api.postAction(mapOf("func" to "provpref", "do" to "del", "source" to source)).string())
-        Unit
-    }.onSuccess { prefsChanged() }
+    }
 
     /** The user's preferences: source -> "prio" | "hide" (empty when none). Never saved on the phone. */
     suspend fun getProviderPrefs(): Result<Map<String, String>> = resultOf {
@@ -285,6 +285,15 @@ class TitleRepository @Inject constructor(
     private fun titleKey(titleId: Long) = "title_$titleId"
 
     private fun prefsChanged() = _providerPrefsVersion.update { it + 1 }
+
+    /**
+     * Send a preference change: [providerPrefsVersion] moves when it is sent (the site may apply
+     * it even if this call is cancelled, e.g. its screen closed) and again when it was accepted.
+     */
+    private inline fun changingPrefs(send: () -> Unit): Result<Unit> {
+        prefsChanged()
+        return resultOf(send).onSuccess { prefsChanged() }
+    }
 
     private fun refreshAdultFilterInBackground() {
         appScope.launch {

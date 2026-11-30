@@ -95,6 +95,7 @@ import com.watchwhatwhere.app.data.model.UserListItem
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.PagingState
+import com.watchwhatwhere.app.data.repository.ProfileChange
 import com.watchwhatwhere.app.data.repository.ProfileRepository
 import com.watchwhatwhere.app.data.repository.accountKey
 import com.watchwhatwhere.app.data.repository.userMessage
@@ -243,13 +244,12 @@ class ListsViewModel @Inject constructor(
         }
 
         // Changes made elsewhere (a title page's watchlist, seen, rating, share or review
-        // buttons...): reload what is loaded. A burst of taps is one reload.
+        // buttons...): reload what is loaded and can be affected. A burst of taps is one reload.
         viewModelScope.launch {
-            profileRepository.changes.debounce(CHANGE_QUIET_MS).collect { version ->
-                if (version != changesSeen) {
-                    changesSeen = version
-                    reloadChanged()
-                }
+            profileRepository.changes.debounce(CHANGE_QUIET_MS).collect { now ->
+                val kinds = now.kindsSince(changesSeen)
+                changesSeen = now
+                if (kinds.isNotEmpty()) reloadChanged(kinds)
             }
         }
     }
@@ -267,34 +267,40 @@ class ListsViewModel @Inject constructor(
     }
 
     /**
-     * The site's lists changed: reload the sub-tab shown and the open list now (their items stay
-     * on screen meanwhile) and the other loaded sub-tabs when they are shown. Lists not loaded
-     * yet load fresh anyway.
+     * The site's lists changed ([kinds] of change): of the lists those can affect, reload the
+     * sub-tab shown and the open list now (their items stay on screen meanwhile, and a paged
+     * list keeps the pages loaded, so the user keeps their place) and the other loaded sub-tabs
+     * when they are shown. Lists not loaded yet load fresh anyway.
      */
-    private fun reloadChanged() {
+    private fun reloadChanged(kinds: Set<ProfileChange>) {
         val shown = ListTab.entries.getOrNull(selectedTab)
-        val pagers = listOf(
-            ListTab.WATCHLIST to watchPager,
-            ListTab.SEEN to seenPager,
-            ListTab.RATED to ratedPager,
-            ListTab.REVIEWS to reviewsPager
-        )
+        val pagers = buildList<Pair<ListTab, Paginator<*, *>>> {
+            if (ProfileChange.TAGS in kinds) {
+                add(ListTab.WATCHLIST to watchPager)
+                add(ListTab.SEEN to seenPager)
+                add(ListTab.RATED to ratedPager)
+            }
+            if (ProfileChange.REVIEWS in kinds) add(ListTab.REVIEWS to reviewsPager)
+        }
         for ((listTab, pager) in pagers) {
             if (!pager.state.value.loaded && !pager.isBusy) continue
-            if (listTab == shown) pager.refresh() else stale += listTab
+            if (listTab == shown) pager.reloadLoaded() else stale += listTab
         }
-        if (_userLists.value.loaded) {
-            if (shown == ListTab.LISTS) loadUserLists(refresh = true) else stale += ListTab.LISTS
+        if (ProfileChange.LISTS in kinds) {
+            if (_userLists.value.loaded) {
+                if (shown == ListTab.LISTS) loadUserLists(refresh = true) else stale += ListTab.LISTS
+            }
+            _selectedList.value?.let { loadListItems(it.id, refresh = true) }
         }
-        _selectedList.value?.let { loadListItems(it.id, refresh = true) }
     }
 
     /**
-     * A change this screen made and reloads itself: unless something else changed meanwhile,
-     * the change signal has nothing more to reload. Call right after the site accepted it.
+     * A change of [kind] this screen made and reloads itself: unless another one of that kind
+     * was made meanwhile, the change signal has nothing more of it to reload. Call right after
+     * the site accepted it.
      */
-    private fun ownChangeApplied() {
-        if (profileRepository.changes.value == changesSeen + 1) changesSeen++
+    private fun ownChangeApplied(kind: ProfileChange) {
+        if (profileRepository.changes.value[kind] == changesSeen[kind] + 1) changesSeen += kind
     }
 
     fun messageShown() {
@@ -321,10 +327,10 @@ class ListsViewModel @Inject constructor(
         val listTab = ListTab.entries.getOrNull(tabIndex) ?: return
         val changed = stale.remove(listTab)
         when (listTab) {
-            ListTab.WATCHLIST -> if (changed) watchPager.refresh() else watchPager.start()
-            ListTab.SEEN -> if (changed) seenPager.refresh() else seenPager.start()
-            ListTab.RATED -> if (changed) ratedPager.refresh() else ratedPager.start()
-            ListTab.REVIEWS -> if (changed) reviewsPager.refresh() else reviewsPager.start()
+            ListTab.WATCHLIST -> if (changed) watchPager.reloadLoaded() else watchPager.start()
+            ListTab.SEEN -> if (changed) seenPager.reloadLoaded() else seenPager.start()
+            ListTab.RATED -> if (changed) ratedPager.reloadLoaded() else ratedPager.start()
+            ListTab.REVIEWS -> if (changed) reviewsPager.reloadLoaded() else reviewsPager.start()
             ListTab.LISTS -> when {
                 changed -> loadUserLists(refresh = true)
                 !_userLists.value.loaded && _userLists.value.error == null -> loadUserLists()
@@ -437,7 +443,7 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.createList(name.trim(), privacy)
                 .onSuccess {
-                    ownChangeApplied()
+                    ownChangeApplied(ProfileChange.LISTS)
                     _message.value = "Created “${name.trim()}”."
                     loadUserLists(refresh = true)
                 }
@@ -449,7 +455,7 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.deleteList(list.id)
                 .onSuccess {
-                    ownChangeApplied()
+                    ownChangeApplied(ProfileChange.LISTS)
                     if (_selectedList.value?.id == list.id) closeList()
                     _message.value = "Deleted “${list.nama}”."
                     loadUserLists(refresh = true)
@@ -462,7 +468,7 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.renameList(list.id, newName.trim())
                 .onSuccess {
-                    ownChangeApplied()
+                    ownChangeApplied(ProfileChange.LISTS)
                     if (_selectedList.value?.id == list.id) _selectedList.value = list.copy(nama = newName.trim())
                     loadUserLists(refresh = true)
                 }
@@ -474,9 +480,9 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.submitReview(titleId.toString(), content)
                 .onSuccess {
-                    ownChangeApplied()
+                    ownChangeApplied(ProfileChange.REVIEWS)
                     _message.value = "Review saved."
-                    loadReviews(refresh = true)
+                    reviewsPager.reloadLoaded()     // the user keeps their place in the list
                 }
                 .onFailure { _message.value = "Couldn't save your review. ${it.userMessage()}" }
         }
@@ -486,9 +492,9 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.deleteReview(titleId.toString())
                 .onSuccess {
-                    ownChangeApplied()
+                    ownChangeApplied(ProfileChange.REVIEWS)
                     _message.value = "Review deleted."
-                    loadReviews(refresh = true)
+                    reviewsPager.reloadLoaded()
                 }
                 .onFailure { _message.value = "Couldn't delete your review. ${it.userMessage()}" }
         }

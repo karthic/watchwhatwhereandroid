@@ -36,6 +36,48 @@ import kotlinx.serialization.json.contentOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** What a change to the user's data touched, so a screen reloads only the lists it can affect. */
+enum class ProfileChange {
+    /** Watchlist, seen, votes and star ratings: the Watchlist, Seen and Rated lists. */
+    TAGS,
+
+    /** The user's own reviews: the Reviews list. */
+    REVIEWS,
+
+    /**
+     * Custom lists: created, renamed or deleted, titles added or removed, and shares (the site
+     * adds a shared title to the default share list, creating "My Shares" when there is none).
+     */
+    LISTS
+}
+
+/**
+ * How many changes of each [ProfileChange] kind the site accepted (wherever in the app they
+ * were made). A screen keeps the value it has taken into account and reloads what
+ * [kindsSince] names.
+ */
+data class ProfileChanges(val tags: Int = 0, val reviews: Int = 0, val lists: Int = 0) {
+    operator fun get(kind: ProfileChange): Int = when (kind) {
+        ProfileChange.TAGS -> tags
+        ProfileChange.REVIEWS -> reviews
+        ProfileChange.LISTS -> lists
+    }
+
+    /** Every change, of any kind. */
+    val total: Int get() = tags + reviews + lists
+
+    /** One more change of [kind]. */
+    operator fun plus(kind: ProfileChange): ProfileChanges = when (kind) {
+        ProfileChange.TAGS -> copy(tags = tags + 1)
+        ProfileChange.REVIEWS -> copy(reviews = reviews + 1)
+        ProfileChange.LISTS -> copy(lists = lists + 1)
+    }
+
+    /** The kinds of change made since [earlier] (a value this one grew from). */
+    fun kindsSince(earlier: ProfileChanges): Set<ProfileChange> =
+        ProfileChange.entries.filterTo(LinkedHashSet()) { this[it] != earlier[it] }
+}
+
 /**
  * The signed-in user's own data: watchlist, seen, rated, reviews, custom lists, tags and the
  * default share list. All of it is personal: it is never saved on the phone (memory only, and
@@ -66,13 +108,14 @@ class ProfileRepository @Inject constructor(
      */
     val defaultShareListId: StateFlow<String?> = _defaultShareListId.asStateFlow()
 
-    private val _changes = MutableStateFlow(0)
+    private val _changes = MutableStateFlow(ProfileChanges())
     /**
-     * Goes up by one after every change the site accepted to the user's tags (watchlist, seen,
-     * votes, ratings, share), reviews or lists, wherever in the app it was made: screens that
-     * show those lists reload when it moves. Refused or failed changes don't count.
+     * Moves after every change the site accepted to the user's tags (watchlist, seen, votes,
+     * ratings), reviews or lists (shares included), wherever in the app it was made, counted by
+     * [ProfileChange] kind: screens that show those lists reload the ones it can affect.
+     * Refused or failed changes don't count.
      */
-    val changes: StateFlow<Int> = _changes.asStateFlow()
+    val changes: StateFlow<ProfileChanges> = _changes.asStateFlow()
 
     // ─────────────────────────────────────────────
     // Profile lists (watchlist, seenlist, rated, reviews): pages for a Paginator
@@ -147,26 +190,26 @@ class ProfileRepository @Inject constructor(
      * Returns the new list (null if the site didn't send it back). Fails with the site's message,
      * e.g. "Maximum of 10 share lists allowed".
      */
-    suspend fun createList(name: String, privacy: String = "private"): Result<UserList?> = changing {
+    suspend fun createList(name: String, privacy: String = "private"): Result<UserList?> = changing(ProfileChange.LISTS) {
         val root = action("func" to "userlist", "do" to "put", "dowhat" to "createlist", "nama" to name, "privacy" to privacy)
         (root as? JsonObject)?.let { json.decodeFromJsonElement(CreateListResponse.serializer(), it).list }
     }
 
-    suspend fun deleteList(listId: String): Result<Unit> = changing {
+    suspend fun deleteList(listId: String): Result<Unit> = changing(ProfileChange.LISTS) {
         action("func" to "userlist", "do" to "del", "dowhat" to "dellist", "listid" to listId)
         if (_defaultShareListId.value == listId) _defaultShareListId.value = null
     }
 
-    suspend fun renameList(listId: String, name: String): Result<Unit> = changing {
+    suspend fun renameList(listId: String, name: String): Result<Unit> = changing(ProfileChange.LISTS) {
         action("func" to "userlist", "do" to "put", "dowhat" to "renamelist", "listid" to listId, "nama" to name)
     }
 
-    suspend fun removeFromList(listId: String, titleId: String): Result<Unit> = changing {
+    suspend fun removeFromList(listId: String, titleId: String): Result<Unit> = changing(ProfileChange.LISTS) {
         action("func" to "userlist", "do" to "del", "dowhat" to "delitem", "listid" to listId, "titleid" to titleId)
     }
 
     /** Add a title to one of the user's lists (fails with "List not found" for a list that isn't theirs). */
-    suspend fun addToList(listId: String, titleId: String): Result<Unit> = changing {
+    suspend fun addToList(listId: String, titleId: String): Result<Unit> = changing(ProfileChange.LISTS) {
         action("func" to "userlist", "do" to "put", "dowhat" to "additem", "listid" to listId, "titleid" to titleId)
     }
 
@@ -195,7 +238,7 @@ class ProfileRepository @Inject constructor(
      * when the account has none (the same as the website's Share button). Fails with the site's
      * message when it can't (e.g. the 10-list cap).
      */
-    suspend fun shareTitle(titleId: String): Result<Unit> = changing {
+    suspend fun shareTitle(titleId: String): Result<Unit> = changing(ProfileChange.LISTS) {
         action("func" to "tag", "do" to "put", "titleid" to titleId, "tag" to "share")
         if (_defaultShareListId.value == null) {
             // The site may have just created the default list.
@@ -207,12 +250,16 @@ class ProfileRepository @Inject constructor(
     // Tagging (vote, list, seen, star, share)
     // ─────────────────────────────────────────────
 
+    /**
+     * Tag a title: [tag] is list (the watchlist), seen, vote or star, or share (with del: take
+     * it out of the default share list, a change to the custom lists).
+     */
     suspend fun tagTitle(
         titleId: String,
         tag: String,
         action: String = "put",
         extras: Map<String, String> = emptyMap()
-    ): Result<Unit> = changing {
+    ): Result<Unit> = changing(if (tag == "share") ProfileChange.LISTS else ProfileChange.TAGS) {
         val fields = mutableMapOf("func" to "tag", "do" to action, "titleid" to titleId, "tag" to tag)
         fields.putAll(extras)
         actionFields(fields)
@@ -240,11 +287,11 @@ class ProfileRepository @Inject constructor(
         }
     }
 
-    suspend fun submitReview(titleId: String, content: String): Result<Unit> = changing {
+    suspend fun submitReview(titleId: String, content: String): Result<Unit> = changing(ProfileChange.REVIEWS) {
         action("func" to "review", "do" to "put", "titleid" to titleId, "content" to content)
     }
 
-    suspend fun deleteReview(titleId: String): Result<Unit> = changing {
+    suspend fun deleteReview(titleId: String): Result<Unit> = changing(ProfileChange.REVIEWS) {
         action("func" to "review", "do" to "del", "titleid" to titleId)
     }
 
@@ -284,8 +331,8 @@ class ProfileRepository @Inject constructor(
     private suspend fun post(vararg fields: Pair<String, String>): String = api.postAction(mapOf(*fields)).string()
 
     /** [resultOf] for a change to the user's data: counts it in [changes] when the site accepted it. */
-    private inline fun <T> changing(block: () -> T): Result<T> =
-        resultOf(block).onSuccess { _changes.update { it + 1 } }
+    private inline fun <T> changing(kind: ProfileChange, block: () -> T): Result<T> =
+        resultOf(block).onSuccess { _changes.update { it + kind } }
 
     private suspend fun action(vararg fields: Pair<String, String>) = actionFields(mapOf(*fields))
 
