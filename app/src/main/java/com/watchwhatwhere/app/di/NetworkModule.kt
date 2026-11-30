@@ -203,11 +203,25 @@ class RevalidateInterceptor : Interceptor {
 
 /** Identifies the app to the server (its logs and Cloudflare rules). */
 class UserAgentInterceptor : Interceptor {
-    private val userAgent =
-        "WatchWhatWhere-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MODEL})"
+    private val userAgent = userAgent(BuildConfig.VERSION_NAME, Build.VERSION.RELEASE, Build.MODEL)
 
     override fun intercept(chain: Interceptor.Chain): Response =
         chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build())
+
+    companion object {
+        /**
+         * The User-Agent value, safe for an HTTP header. OkHttp throws on any header character
+         * other than '\t' and ' '..'~' (on its dispatcher thread, which kills the app), and some
+         * phones have non-ASCII model names such as "红米 Note 12": every other character
+         * becomes '_'.
+         */
+        fun userAgent(versionName: String, androidRelease: String?, model: String?): String =
+            headerSafe("WatchWhatWhere-Android/$versionName (Android $androidRelease; $model)")
+
+        internal fun headerSafe(value: String): String = buildString(value.length) {
+            for (c in value) append(if (c == '\t' || c in ' '..'~') c else '_')
+        }
+    }
 }
 
 @Module

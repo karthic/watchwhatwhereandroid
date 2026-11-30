@@ -132,10 +132,9 @@ class ResponseCache(
 
     /** writeLock held. Delete least recently used entries until 90 % of [maxBytes] is left. */
     private fun trim(keep: File) {
-        val files = dir.listFiles { f -> f.name.endsWith(SUFFIX) }?.toMutableList() ?: return
+        val files = leastRecentlyUsedFirst(dir.listFiles { f -> f.name.endsWith(SUFFIX) } ?: return)
         var total = files.sumOf { it.length() }
         val target = maxBytes * 9 / 10
-        files.sortBy { it.lastModified() }
         for (f in files) {
             if (total <= target) break
             if (f == keep) continue
@@ -147,6 +146,18 @@ class ResponseCache(
 
     companion object {
         const val DEFAULT_MAX_BYTES = 40L * 1024 * 1024
+
+        /**
+         * [files] oldest first. Each file's time is read once, before sorting: get() touches
+         * files without the write lock, and a key that changes during the sort breaks its
+         * contract (TimSort throws "Comparison method violates its general contract!").
+         */
+        internal fun leastRecentlyUsedFirst(
+            files: Array<File>,
+            lastUsed: (File) -> Long = File::lastModified
+        ): List<File> =
+            files.map { it to lastUsed(it) }.sortedBy { it.second }.map { it.first }
+
         private const val HEADER = "WWW1 "
         private const val SUFFIX = ".json"
         private const val TMP_SUFFIX = ".tmp"
