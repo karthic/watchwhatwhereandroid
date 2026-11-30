@@ -63,6 +63,12 @@ class SiteJsonTest {
         assertThrows<UnexpectedResponseException> { SiteJson.parseTitleList(testJson, "<html>Bad gateway</html>") }
         assertThrows<UnexpectedResponseException> { SiteJson.parseTitleList(testJson, "") }
         assertThrows<UnexpectedResponseException> { SiteJson.parseTitleList(testJson, """{"error":"x"}""") }
+        assertThrows<UnexpectedResponseException> { SiteJson.actionReply("<html>Forbidden</html>") }
+        assertThrows<UnexpectedResponseException> { SiteJson.parse("Error") }
+        // A quoted string, a number and null are JSON (review get answers "[]" as a string).
+        SiteJson.actionReply("\"[]\"")
+        SiteJson.parse("12")
+        SiteJson.parse("null")
     }
 
     @Test

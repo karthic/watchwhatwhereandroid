@@ -142,23 +142,19 @@ class ProfileRepository @Inject constructor(
     suspend fun deleteList(listId: String): Result<Unit> = resultOf {
         action("func" to "userlist", "do" to "del", "dowhat" to "dellist", "listid" to listId)
         if (_defaultShareListId.value == listId) _defaultShareListId.value = null
-        Unit
     }
 
     suspend fun renameList(listId: String, name: String): Result<Unit> = resultOf {
         action("func" to "userlist", "do" to "put", "dowhat" to "renamelist", "listid" to listId, "nama" to name)
-        Unit
     }
 
     suspend fun removeFromList(listId: String, titleId: String): Result<Unit> = resultOf {
         action("func" to "userlist", "do" to "del", "dowhat" to "delitem", "listid" to listId, "titleid" to titleId)
-        Unit
     }
 
     /** Add a title to one of the user's lists (fails with "List not found" for a list that isn't theirs). */
     suspend fun addToList(listId: String, titleId: String): Result<Unit> = resultOf {
         action("func" to "userlist", "do" to "put", "dowhat" to "additem", "listid" to listId, "titleid" to titleId)
-        Unit
     }
 
     // ─────────────────────────────────────────────
@@ -167,6 +163,7 @@ class ProfileRepository @Inject constructor(
 
     /** Load the account's default share list id from the site. */
     suspend fun refreshDefaultShareList(): Result<String?> = resultOf {
+        forgetLegacyShareListId()
         val root = action("func" to "profile", "do" to "get", "dowhat" to "getprofile")
         val id = (root as? JsonObject)?.let { json.decodeFromJsonElement(ProfileResponse.serializer(), it) }
             ?.profile?.defaultshare?.takeIf { it.isNotBlank() && it != "0" }
@@ -178,7 +175,6 @@ class ProfileRepository @Inject constructor(
     suspend fun setDefaultShareList(listId: String?): Result<Unit> = resultOf {
         action("func" to "userlist", "do" to "put", "dowhat" to "setdefaultshare", "listid" to (listId ?: "0"))
         _defaultShareListId.value = listId
-        Unit
     }
 
     /**
@@ -192,7 +188,6 @@ class ProfileRepository @Inject constructor(
             // The site may have just created the default list.
             refreshDefaultShareList()
         }
-        Unit
     }
 
     // ─────────────────────────────────────────────
@@ -208,7 +203,6 @@ class ProfileRepository @Inject constructor(
         val fields = mutableMapOf("func" to "tag", "do" to action, "titleid" to titleId, "tag" to tag)
         fields.putAll(extras)
         actionFields(fields)
-        Unit
     }
 
     /** This user's tags on a title (none: all empty; the site sends [] then). */
@@ -235,12 +229,10 @@ class ProfileRepository @Inject constructor(
 
     suspend fun submitReview(titleId: String, content: String): Result<Unit> = resultOf {
         action("func" to "review", "do" to "put", "titleid" to titleId, "content" to content)
-        Unit
     }
 
     suspend fun deleteReview(titleId: String): Result<Unit> = resultOf {
         action("func" to "review", "do" to "del", "titleid" to titleId)
-        Unit
     }
 
     // ─────────────────────────────────────────────
@@ -249,9 +241,14 @@ class ProfileRepository @Inject constructor(
 
     override suspend fun onSignedOut() {
         _defaultShareListId.value = null
-        withContext(Dispatchers.IO) {
-            context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
-                .edit().remove(LEGACY_KEY_DEFAULT_SHARE_LIST).apply()
+        forgetLegacyShareListId()
+    }
+
+    /** Older versions kept a device-wide default share list id: no longer used, so removed. */
+    private suspend fun forgetLegacyShareListId() = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+        if (prefs.contains(LEGACY_KEY_DEFAULT_SHARE_LIST)) {
+            prefs.edit().remove(LEGACY_KEY_DEFAULT_SHARE_LIST).apply()
         }
     }
 

@@ -73,7 +73,6 @@ class ResponseCache(
             }
             if (knownSize > maxBytes) trim(keep = file)
         }
-        Unit
     }
 
     suspend fun remove(key: String): Unit = withContext(io) {
@@ -86,7 +85,6 @@ class ResponseCache(
                 }
             }
         }
-        Unit
     }
 
     suspend fun clear(): Unit = withContext(io) {
@@ -94,7 +92,6 @@ class ResponseCache(
             dir.listFiles()?.forEach { it.delete() }
             knownSize = 0L
         }
-        Unit
     }
 
     /** Bytes used on disk. */

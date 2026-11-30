@@ -101,7 +101,7 @@ class TitleRepository @Inject constructor(
         fetch = { api.getTitleDetail(titleId.toString()) },
         parse = { body -> parseItem(body) { json.decodeFromJsonElement(TitleDetail.serializer(), it) } },
         present = { detail -> presentTitle(titleId, detail) }
-    )
+    ).onStart { refreshAdultFilterInBackground() }
 
     /** An artist page, with adult titles left out of the filmography. */
     fun artist(artistId: Long): Flow<Resource<ArtistDetail>> = loader.load(
@@ -253,13 +253,11 @@ class TitleRepository @Inject constructor(
         SiteJson.actionReply(
             api.postAction(mapOf("func" to "provpref", "do" to "put", "source" to source, "status" to status)).string()
         )
-        Unit
     }
 
     /** Reset a streaming-service preference to the default. */
     suspend fun deleteProviderPref(source: String): Result<Unit> = resultOf {
         SiteJson.actionReply(api.postAction(mapOf("func" to "provpref", "do" to "del", "source" to source)).string())
-        Unit
     }
 
     /** The user's preferences: source -> "prio" | "hide" (empty when none). Never saved on the phone. */

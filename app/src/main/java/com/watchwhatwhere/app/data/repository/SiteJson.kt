@@ -28,15 +28,22 @@ data class TitleList(val items: List<TitleItem>, val rawCount: Int)
  */
 object SiteJson {
 
-    /** Parse a reply body to JSON; blank or non-JSON bodies are errors. */
+    /** Parse a reply body to JSON; blank or non-JSON bodies (an HTML error page...) are errors. */
     fun parse(body: String): JsonElement {
         val text = body.trim()
         if (text.isEmpty()) throw UnexpectedResponseException("The site sent an empty reply.")
-        return try {
+        val root = try {
             Json.parseToJsonElement(text)
         } catch (e: SerializationException) {
             throw UnexpectedResponseException("The site sent a reply the app can't read.")
         }
+        // The JSON reader accepts a bare word such as <html> as an unquoted literal: not JSON.
+        if (root is JsonPrimitive && root !is JsonNull && !root.isString &&
+            root.booleanOrNull == null && root.content.toDoubleOrNull() == null
+        ) {
+            throw UnexpectedResponseException("The site sent a reply the app can't read.")
+        }
+        return root
     }
 
     /** {"error":true} or {"error":"..."}: the site's answer for a hidden, removed or unknown item. */
