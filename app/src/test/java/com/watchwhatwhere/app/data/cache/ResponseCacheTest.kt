@@ -95,6 +95,23 @@ class ResponseCacheTest {
     }
 
     @Test
+    fun evictionOrderReadsEachFileTimeOnce() {
+        // To the sort, a get() touching a file mid-trim looks like a time that changes between
+        // reads. Here every later read says "just used": only the first read may count.
+        val files = Array(200) { File("entry$it.json") }
+        val firstTime = files.associateWith { f -> (f.name.filter(Char::isDigit).toLong() * 7919) % 200 }
+        val reads = mutableMapOf<File, Int>()
+        val ordered = ResponseCache.leastRecentlyUsedFirst(files) { f ->
+            val n = (reads[f] ?: 0) + 1
+            reads[f] = n
+            if (n == 1) firstTime.getValue(f) else Long.MAX_VALUE - n
+        }
+        assertEquals(files.toSet(), reads.keys)
+        assertTrue(reads.values.all { it == 1 })
+        assertEquals(files.sortedBy { firstTime.getValue(it) }, ordered)
+    }
+
+    @Test
     fun interruptedWritesAndTheOldCacheFolderAreCleanedUp() = runTest {
         val dir = tmp.newFolder("c")
         val stale = File(dir, "abc.json.123.tmp").apply { writeText("half") }

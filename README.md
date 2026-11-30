@@ -81,7 +81,7 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 | **CSRF Protection** | Every request that changes data carries the site's double-submit CSRF token. |
 | **No Logging of Secrets** | HTTP logging exists only in debug builds; release builds strip debug logging with R8. |
 | **R8** | Release builds are minified and shrunk. |
-| **Minimal Permissions** | Only `INTERNET` and `ACCESS_NETWORK_STATE`. |
+| **Minimal Permissions** | The app asks for `INTERNET` and `ACCESS_NETWORK_STATE`. The merged manifest also lists `USE_BIOMETRIC` and `USE_FINGERPRINT`: normal permissions (granted at install, no prompt) declared by AndroidX Credential Manager, the library behind Google sign-in. The app's own code never uses biometrics. |
 
 ---
 
@@ -135,10 +135,40 @@ tests, lint, a 16 KB page-size check and an emulator smoke test against the live
   upload key when these repository secrets are set: `ANDROID_KEYSTORE_BASE64` (base64 of the keystore file),
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Tags `v*` also create a GitHub release.
 
+> [!WARNING]
+> The debug APK is for the owner's own testing. It signs in to real accounts on the live site, so install it only from
+> this repository's releases, never from a copy someone sends you.
+
+**Signing checks.** Set all four release secrets or none: a partial set fails the build and names the missing ones
+(never a value). After the build, CI verifies the AAB with `jarsigner -verify`, and publishes it (the `release-aab`
+artifact and tag releases) only when it is really signed. If the secrets are set but the AAB comes out unsigned, the job
+fails. Without any release secret the AAB is built unsigned and is not published.
+
+**Private debug key (optional).** Without it, CI signs the debug APK with `app/debug.keystore`, which is in this public
+repository, so anyone could sign an APK that installs over the debug app (the run log notes this). To use a private key instead,
+set these repository secrets:
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_DEBUG_KEYSTORE_BASE64` | base64 of the debug keystore (PKCS12 or JKS) |
+| `ANDROID_DEBUG_KEYSTORE_PASSWORD` | keystore password |
+| `ANDROID_DEBUG_KEY_ALIAS` | optional; default: the keystore's first key |
+| `ANDROID_DEBUG_KEY_PASSWORD` | optional; default: the keystore password |
+
+CI writes the keystore to the runner's temp folder for the build only, deletes it afterwards, and checks that the debug
+APK is not signed with the public key. The run log prints the debug certificate's SHA-256 and SHA-1. After switching
+keys:
+- uninstall the old *WatchWhatWhere Debug* once (Android does not update an app signed with a different key);
+- register the new SHA-1 for `com.watchwhatwhere.app.debug` as an Android OAuth client in the Google Cloud project, or
+  Google sign-in fails in the debug build.
+
 ### Local build
 Requirements: JDK 17+ and the Android SDK (platform 37.1). Release signing reads a git-ignored `keystore.properties`
 (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) or the environment variables `ANDROID_KEYSTORE_FILE`,
-`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Never commit keystores or passwords.
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (all four or none). Debug builds use
+`app/debug.keystore` unless `ANDROID_DEBUG_KEYSTORE_FILE` and `ANDROID_DEBUG_KEYSTORE_PASSWORD` (optionally
+`ANDROID_DEBUG_KEY_ALIAS`, `ANDROID_DEBUG_KEY_PASSWORD`) are set, as CI does with the private debug key. Never commit
+keystores or passwords.
 
 ```bash
 ./gradlew assembleDebug        # app/build/outputs/apk/debug/app-debug.apk

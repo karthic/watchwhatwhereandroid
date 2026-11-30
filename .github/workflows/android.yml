@@ -4,15 +4,23 @@
 #   - watchwhatwhere-<version>-debug.apk   install on a phone to test ("WatchWhatWhere Debug",
 #                                          installs next to the Play Store app)
 #   - watchwhatwhere-<version>-release.aab upload to Google Play (only when the upload key
-#                                          secrets are set; see below)
+#                                          secrets are set and the AAB is verified as signed)
 # Pushes to main also refresh the "debug-latest" pre-release, so the newest debug APK has a
 # fixed download link you can open on the phone. Tags v* get a normal GitHub release.
 #
-# Release signing secrets (Settings > Secrets and variables > Actions):
+# Release signing secrets (Settings > Secrets and variables > Actions). All four or none: a
+# partial set fails the build.
 #   ANDROID_KEYSTORE_BASE64   base64 of the upload keystore (.jks / .keystore)
 #   ANDROID_KEYSTORE_PASSWORD keystore password
 #   ANDROID_KEY_ALIAS         key alias
 #   ANDROID_KEY_PASSWORD      key password
+#
+# Optional private debug key. Without it the debug APK is signed with app/debug.keystore, which
+# is public (anyone can sign an APK that installs over it).
+#   ANDROID_DEBUG_KEYSTORE_BASE64   base64 of the debug keystore (PKCS12 or JKS)
+#   ANDROID_DEBUG_KEYSTORE_PASSWORD keystore password
+#   ANDROID_DEBUG_KEY_ALIAS         optional, default: the keystore's first key
+#   ANDROID_DEBUG_KEY_PASSWORD      optional, default: the keystore password
 #
 # Only GitHub's own actions are used (owner rule: no third-party actions); everything else is
 # the runner's preinstalled Android SDK, JDK, gh and shell tools.
@@ -38,7 +46,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
-      signed: ${{ steps.signing.outputs.signed }}
+      signed: ${{ steps.check-signing.outputs.signed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -68,14 +76,47 @@ jobs:
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
-            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
+          # All four secrets or none. Only names are printed, never a value.
+          given=0
+          missing=""
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -n "${!name}" ]; then given=$((given + 1)); else missing="$missing ANDROID_$name"; fi
+          done
+          if [ "$given" -eq 0 ]; then
+            echo "::notice::No release signing secrets are set: the release AAB is built unsigned and is not published."
+            echo "key=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$missing" ]; then
+            echo "::error::Release signing is only partly configured. Missing secrets:$missing. Set all four, or none."
+            exit 1
           else
-            echo "::notice::ANDROID_KEYSTORE_BASE64 is not set: the release AAB will be unsigned and is not published."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+            echo "key=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Debug signing key
+        id: debug-signing
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+          DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
+        run: |
+          # Optional private key for the debug APK this workflow publishes. Only names are printed.
+          if [ -z "$DEBUG_KEYSTORE_BASE64$DEBUG_KEYSTORE_PASSWORD$DEBUG_KEY_ALIAS$DEBUG_KEY_PASSWORD" ]; then
+            echo "::notice::No private debug key (ANDROID_DEBUG_KEYSTORE_BASE64): the published debug APK is signed with the public key in this repository (app/debug.keystore)."
+            echo "key=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$DEBUG_KEYSTORE_BASE64" ] || [ -z "$DEBUG_KEYSTORE_PASSWORD" ]; then
+            echo "::error::The private debug key needs both ANDROID_DEBUG_KEYSTORE_BASE64 and ANDROID_DEBUG_KEYSTORE_PASSWORD (the alias and key password are optional)."
+            exit 1
+          else
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/debug-ci.keystore"
+            echo "ANDROID_DEBUG_KEYSTORE_FILE=$RUNNER_TEMP/debug-ci.keystore" >> "$GITHUB_ENV"
+            echo "key=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build, test and lint
@@ -83,14 +124,25 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
         run: ./gradlew --no-daemon --stacktrace assembleDebug bundleRelease testDebugUnitTest lintDebug assembleDebugAndroidTest
 
       - name: 16 KB page size check
         run: bash .github/scripts/check-16kb.sh app/build/outputs/apk/debug/app-debug.apk app/build/outputs/bundle/release/app-release.aab
 
-      - name: Remove the signing key
+      - name: Check the signatures
+        # The AAB counts as signed only when jarsigner verifies it, not because a secret exists.
+        id: check-signing
+        run: >-
+          bash .github/scripts/check-signing.sh
+          app/build/outputs/bundle/release/app-release.aab "${{ steps.signing.outputs.key }}"
+          app/build/outputs/apk/debug/app-debug.apk "${{ steps.debug-signing.outputs.key }}"
+
+      - name: Remove the signing keys
         if: always()
-        run: rm -f "$RUNNER_TEMP/upload.jks"
+        run: rm -f "$RUNNER_TEMP/upload.jks" "$RUNNER_TEMP/debug-ci.keystore"
 
       - name: Collect outputs
         if: always()
@@ -98,7 +150,7 @@ jobs:
           mkdir -p out
           v="${{ steps.version.outputs.version }}"
           [ -f app/build/outputs/apk/debug/app-debug.apk ] && cp app/build/outputs/apk/debug/app-debug.apk "out/watchwhatwhere-${v}-debug.apk"
-          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+          if [ "${{ steps.check-signing.outputs.signed }}" = "true" ] && [ -f app/build/outputs/bundle/release/app-release.aab ]; then
             cp app/build/outputs/bundle/release/app-release.aab "out/watchwhatwhere-${v}-release.aab"
           fi
           [ -f app/build/outputs/mapping/release/mapping.txt ] && cp app/build/outputs/mapping/release/mapping.txt "out/mapping-${v}.txt"
@@ -112,7 +164,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload release AAB
-        if: steps.signing.outputs.signed == 'true'
+        if: steps.check-signing.outputs.signed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-aab
