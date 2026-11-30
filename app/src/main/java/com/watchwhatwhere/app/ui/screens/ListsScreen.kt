@@ -677,11 +677,13 @@ private fun ReviewCard(
     val titleInfo = review.title ?: return
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    val dateText = review.tima?.let {
-        try {
-            val sdf = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-            sdf.format(Date(it * 1000))
-        } catch (_: Exception) { null }
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    val dateText = remember(review.tima, locale) {
+        review.tima?.let {
+            try {
+                SimpleDateFormat("MMM d, yyyy", locale).format(Date(it * 1000))
+            } catch (_: Exception) { null }
+        }
     }
     
     Card(
