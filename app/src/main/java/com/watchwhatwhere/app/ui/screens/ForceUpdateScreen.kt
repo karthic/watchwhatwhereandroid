@@ -1,5 +1,7 @@
 package com.watchwhatwhere.app.ui.screens
 
+import com.watchwhatwhere.app.ui.openExternal
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
@@ -61,10 +63,7 @@ fun ForceUpdateScreen(
             Spacer(modifier = Modifier.height(32.dp))
 
             Button(
-                onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateUrl))
-                    context.startActivity(intent)
-                },
+                onClick = { context.openExternal(updateUrl) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),

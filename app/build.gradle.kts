@@ -1,49 +1,85 @@
+import java.util.Properties
+
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("com.google.dagger.hilt.android")
-    id("org.jetbrains.kotlin.plugin.serialization")
-    id("com.google.gms.google-services")
-    kotlin("kapt")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.hilt)
 }
 
-// Auto-copy placeholder google-services.json if the real one doesn't exist
-// This allows fresh clones to build without manual Firebase setup
-val googleServicesFile = file("google-services.json")
-val googleServicesExample = file("google-services.json.example")
-if (!googleServicesFile.exists() && googleServicesExample.exists()) {
-    googleServicesExample.copyTo(googleServicesFile)
-    logger.warn("NOTE: Using placeholder google-services.json — Firebase and Google Sign-In will not function. Replace with your own from the Firebase Console.")
+// ── Release signing ─────────────────────────────────────────────────────────
+// Never hard-code passwords here (this repository is public). Values come from a local,
+// git-ignored keystore.properties (storeFile, storePassword, keyAlias, keyPassword) or from
+// environment variables, which is how GitHub Actions passes its secrets.
+val signingProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
 }
+fun signingValue(key: String, env: String): String? =
+    signingProps.getProperty(key)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingValue("storeFile", "ANDROID_KEYSTORE_FILE")
+val releaseStorePassword = signingValue("storePassword", "ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "ANDROID_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "ANDROID_KEY_PASSWORD")
+val hasReleaseSigning = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+    .all { it != null } && rootProject.file(releaseStoreFile!!).exists()
 
 android {
     namespace = "com.watchwhatwhere.app"
-    compileSdk = 35
+    compileSdk = 37
 
     signingConfigs {
-        create("release") {
-            storeFile = file("watchwhatwhere.keystore")
-            storePassword = "Sow03n2s!"
-            keyAlias = "watchwhatwhere"
-            keyPassword = "Sow03n2s!"
+        // Shared debug key (app/debug.keystore, standard debug passwords): every debug build,
+        // local or CI, has the same signature, so a new debug APK installs over the old one.
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
     defaultConfig {
         applicationId = "com.watchwhatwhere.app"
         minSdk = 24
-        targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.6"
+        // Google Play requires API 36 for updates since 2026-08-31.
+        targetSdk = 36
+        versionCode = 10
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        // Value of the server's /app-login "app" parameter (inputs/app_auth_lib.php) and the
+        // custom scheme its ticket comes back on (see AndroidManifest.xml).
+        buildConfigField("String", "APP_LOGIN_APP", "\"android\"")
+        manifestPlaceholders["authScheme"] = "com.watchwhatwhere.app"
+        buildConfigField("String", "AUTH_SCHEME", "\"com.watchwhatwhere.app\"")
     }
 
     buildTypes {
+        debug {
+            // Installs next to the Play Store app instead of replacing it.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            resValue("string", "app_name", "WatchWhatWhere Debug")
+            buildConfigField("String", "APP_LOGIN_APP", "\"android-debug\"")
+            manifestPlaceholders["authScheme"] = "com.watchwhatwhere.app.debug"
+            buildConfigField("String", "AUTH_SCHEME", "\"com.watchwhatwhere.app.debug\"")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -51,10 +87,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("release")
-            ndk {
-                debugSymbolLevel = "FULL"
-            }
+            // Unsigned when the upload key isn't available (e.g. pull requests from forks);
+            // CI only publishes the AAB when it was signed.
+            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else null
         }
     }
 
@@ -63,83 +98,79 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
+        resValues = true
     }
 
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
-        jniLibs {
-            useLegacyPackaging = false
-        }
+    }
+
+    lint {
+        // Lint errors fail the build; warnings are reported (CI uploads the report).
+        abortOnError = true
+        checkReleaseBuilds = true
+        // Play's target-API rules are tracked by hand in this file.
+        disable += "OldTargetApi"
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
 dependencies {
     // Core Android
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.core:core-splashscreen:1.0.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
 
     // Compose
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.graphics)
+    implementation(libs.compose.ui.tooling.preview)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.material.icons.extended)
 
     // Navigation
-    implementation("androidx.navigation:navigation-compose:2.7.5")
+    implementation(libs.androidx.navigation.compose)
 
     // Hilt
-    implementation("com.google.dagger:hilt-android:2.52")
-    kapt("com.google.dagger:hilt-android-compiler:2.52")
-    implementation("androidx.hilt:hilt-navigation-compose:1.2.0")
+    implementation(libs.hilt.android)
+    ksp(libs.hilt.compiler)
+    implementation(libs.androidx.hilt.navigation.compose)
 
-    // Retrofit + Networking
-    implementation("com.squareup.retrofit2:retrofit:2.9.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.0")
-    implementation("com.jakewharton.retrofit:retrofit2-kotlinx-serialization-converter:1.0.0")
+    // Networking
+    implementation(libs.retrofit)
+    implementation(libs.retrofit.kotlinx.serialization)
+    implementation(libs.okhttp)
+    implementation(libs.okhttp.logging)
+    implementation(libs.kotlinx.serialization.json)
 
-    // Coil for images
-    implementation("io.coil-kt:coil-compose:2.5.0")
+    // Images
+    implementation(libs.coil.compose)
 
-    // Browser (Chrome Custom Tabs for OAuth)
-    implementation("androidx.browser:browser:1.7.0")
-    
-    // Google Sign-In
-    implementation("com.google.android.gms:play-services-auth:21.3.0")
-
-    // Room
-    implementation("androidx.room:room-runtime:2.6.1")
-    implementation("androidx.room:room-ktx:2.6.1")
-    kapt("androidx.room:room-compiler:2.6.1")
-
-    // Firebase Analytics
-    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
-    implementation("com.google.firebase:firebase-analytics")
+    // Sign-in: browser tab for the website handoff (Auth Tab / Custom Tabs) and Android's
+    // Credential Manager for Google. All first-party AndroidX / Google Play services.
+    implementation(libs.androidx.browser)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services)
+    implementation(libs.googleid)
 
     // Testing
-    testImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test.ext:junit:1.1.5")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
-    androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
-    debugImplementation("androidx.compose.ui:ui-tooling")
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
-}
-
-kapt {
-    correctErrorTypes = true
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    androidTestImplementation(libs.androidx.test.junit)
+    androidTestImplementation(libs.androidx.test.espresso)
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.tooling)
+    debugImplementation(libs.compose.ui.test.manifest)
 }

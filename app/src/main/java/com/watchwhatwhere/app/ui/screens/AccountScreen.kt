@@ -1,272 +1,203 @@
 package com.watchwhatwhere.app.ui.screens
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Policy
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.watchwhatwhere.app.BuildConfig
 import com.watchwhatwhere.app.R
 import com.watchwhatwhere.app.data.model.UserInfo
-import com.watchwhatwhere.app.di.PersistentCookieJar
-import kotlinx.coroutines.delay
 
 /**
- * Account screen showing user info and a logout button.
+ * Account: who is signed in, streaming-service preferences, sign out, and account deletion
+ * (Google Play requires an in-app way to request it; it opens the site's Request Deletion page).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountScreen(
     userInfo: UserInfo,
+    offline: Boolean,
     onLogout: () -> Unit,
-    onCheckForUpdates: (() -> Unit)? = null,
-    prefetchStatusText: String? = null,
-    onProviderPrefsClick: (() -> Unit)? = null,
-    onContactClick: (() -> Unit)? = null
+    onProviderPrefsClick: () -> Unit,
+    onRequestDeletion: () -> Unit,
+    onHelp: () -> Unit,
+    onPrivacy: () -> Unit,
+    onTerms: () -> Unit
 ) {
-    // Live countdown updated every second
-    val expiryText by produceState(initialValue = "") {
-        while (true) {
-            val expiresAt = PersistentCookieJar.loginCookieExpiresAt
-            value = if (expiresAt != null) {
-                val remaining = expiresAt - System.currentTimeMillis()
-                if (remaining > 0) "Session expires in ${formatDuration(remaining)}" else "Session expired"
-            } else {
-                "Session active (no expiry set)"
-            }
-            delay(1000L)
-        }
-    }
-    
-    // Get app version from BuildConfig
-    val appVersion = "${com.watchwhatwhere.app.BuildConfig.VERSION_CODE} (${com.watchwhatwhere.app.BuildConfig.VERSION_NAME})"
-    
-    var updateCheckMessage by remember { mutableStateOf<String?>(null) }
-    
+    var confirmLogout by rememberSaveable { mutableStateOf(false) }
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            TopAppBar(
-                title = { Text("Account") },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
-            )
-        }
-    ) { paddingValues ->
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = { TopAppBar(title = { Text("Account") }, scrollBehavior = scrollBehavior) }
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .padding(32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+                .padding(padding)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(1.dp))
-            
-            // Center content
             Column(
+                modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Profile picture
+                Spacer(Modifier.height(16.dp))
                 if (!userInfo.picture.isNullOrBlank()) {
                     AsyncImage(
                         model = userInfo.picture,
-                        contentDescription = "Profile picture",
-                        modifier = Modifier
-                            .size(96.dp)
-                            .clip(CircleShape),
+                        contentDescription = null,
+                        modifier = Modifier.size(96.dp).clip(CircleShape),
                         contentScale = ContentScale.Crop
                     )
                 } else {
                     Image(
                         painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                        contentDescription = "Profile",
+                        contentDescription = null,
                         modifier = Modifier.size(96.dp)
                     )
                 }
-                
-                Spacer(modifier = Modifier.height(16.dp))
-                
-                // User name
+                Spacer(Modifier.height(12.dp))
                 Text(
                     text = userInfo.name,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp)
                 )
-                
-                // Email
-                userInfo.email?.let { email ->
-                    Spacer(modifier = Modifier.height(4.dp))
+                userInfo.email?.let {
                     Text(
-                        text = email,
-                        style = MaterialTheme.typography.bodyLarge,
+                        text = it,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 24.dp)
                     )
                 }
-                
-                // Provider
-                userInfo.provider?.let { provider ->
-                    Spacer(modifier = Modifier.height(4.dp))
+                userInfo.provider?.let {
                     Text(
-                        text = "via ${provider.replaceFirstChar { it.uppercase() }}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        textAlign = TextAlign.Center
+                        text = "Signed in with ${it.replaceFirstChar { c -> c.uppercase() }}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                
-                // Session expiry
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = expiryText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                    textAlign = TextAlign.Center
+                if (offline) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Offline: account details may be out of date.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+
+                AccountRow(Icons.Filled.Tv, "Streaming services", "Choose the services you use", onClick = onProviderPrefsClick)
+                AccountRow(Icons.AutoMirrored.Filled.Help, "Help and contact", null, external = true, onClick = onHelp)
+                AccountRow(Icons.Filled.Policy, "Privacy policy", null, external = true, onClick = onPrivacy)
+                AccountRow(Icons.Filled.Description, "Terms of service", null, external = true, onClick = onTerms)
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                AccountRow(Icons.AutoMirrored.Filled.Logout, "Sign out", null, onClick = { confirmLogout = true })
+                AccountRow(
+                    Icons.Filled.DeleteForever,
+                    "Delete account",
+                    "Request deletion of your account and its data on watchwhatwhere.com",
+                    external = true,
+                    destructive = true,
+                    onClick = onRequestDeletion
                 )
-                
-                // Prefetch status
-                prefetchStatusText?.let { status ->
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        textAlign = TextAlign.Center
-                    )
-                }
-                
-                Spacer(modifier = Modifier.height(32.dp))
-                
-                // Provider Preferences button
-                if (onProviderPrefsClick != null) {
-                    OutlinedButton(
-                        onClick = onProviderPrefsClick,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                        shape = MaterialTheme.shapes.large
-                    ) {
-                        Text(
-                            text = "⭐ Provider Preferences",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                
-                Spacer(modifier = Modifier.height(16.dp))
-                
-                // Logout button
-                OutlinedButton(
-                    onClick = onLogout,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = MaterialTheme.shapes.large,
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Log Out",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                
-                Spacer(modifier = Modifier.height(12.dp))
-                
-                // Help / Contact button
-                if (onContactClick != null) {
-                    TextButton(
-                        onClick = onContactClick,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Need Help? Contact Us",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-                
-                // Update check result message
-                updateCheckMessage?.let { msg ->
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-            
-            // Bottom section: Check for Updates + version
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (onCheckForUpdates != null) {
-                    TextButton(
-                        onClick = {
-                            updateCheckMessage = "Checking..."
-                            onCheckForUpdates()
-                            updateCheckMessage = "✓ Config refreshed — you're up to date!"
-                        }
-                    ) {
-                        Text(
-                            text = "Check for Updates",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-                
-                Spacer(modifier = Modifier.height(4.dp))
-                
+
+                Spacer(Modifier.height(24.dp))
                 Text(
-                    text = "Version $appVersion",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
+
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("Sign out?") },
+            text = { Text("Your lists and ratings stay on your account. Sign in again any time.") },
+            confirmButton = {
+                TextButton(onClick = { confirmLogout = false; onLogout() }) { Text("Sign out") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLogout = false }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
-private fun formatDuration(millis: Long): String {
-    val totalSeconds = millis / 1000
-    val seconds = totalSeconds % 60
-    val minutes = (totalSeconds / 60) % 60
-    val hours = (totalSeconds / 3600) % 24
-    val totalDays = totalSeconds / 86400
-    val years = totalDays / 365
-    val days = totalDays % 365
-    
-    val parts = mutableListOf<String>()
-    if (years > 0) parts.add("$years ${if (years == 1L) "year" else "years"}")
-    if (days > 0) parts.add("$days ${if (days == 1L) "day" else "days"}")
-    if (hours > 0) parts.add("${hours}h")
-    if (minutes > 0) parts.add("${minutes}m")
-    parts.add("${seconds}s")
-    
-    return parts.joinToString(" ")
+@Composable
+private fun AccountRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String?,
+    external: Boolean = false,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    ListItem(
+        headlineContent = { Text(title, color = color) },
+        supportingContent = subtitle?.let { { Text(it) } },
+        leadingContent = { Icon(icon, contentDescription = null, tint = color) },
+        trailingContent = if (external) {
+            { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Opens in browser") }
+        } else null,
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+    )
 }

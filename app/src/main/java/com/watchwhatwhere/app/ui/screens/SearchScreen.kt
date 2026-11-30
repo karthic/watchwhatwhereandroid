@@ -83,6 +83,7 @@ class SearchViewModel @Inject constructor(
 @Composable
 fun SearchScreen(
     onTitleClick: (Long) -> Unit,
+    onArtistClick: (Long) -> Unit,
     onBackClick: () -> Unit,
     viewModel: SearchViewModel = hiltViewModel()
 ) {

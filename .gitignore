@@ -1,24 +1,31 @@
 # Android/Gradle build output
 **/build/
 .gradle/
+.kotlin/
 .idea/
 *.iml
 local.properties
 .agent/
 temp/
 .vscode/
-watchwhatwhere.keystore
-proguard-rules.pro
-*.keystore
-*.jks
-*.p12
-*.key
-signing.properties
-keystore.properties
-google-services.json
 captures/
 .externalNativeBuild/
 *.log
 *.apk
 *.ap_
 *.aab
+
+# Release signing: never commit the upload keystore or its passwords.
+# CI gets them from GitHub secrets (see .github/workflows/android.yml).
+*.keystore
+*.jks
+*.p12
+*.key
+signing.properties
+keystore.properties
+# The shared debug key is not secret (debug builds are never trusted) and is kept so every
+# debug build has the same signature and installs over the previous one.
+!app/debug.keystore
+
+# Firebase config (Firebase was removed in 1.1.0; keep any old copy out of git)
+google-services.json

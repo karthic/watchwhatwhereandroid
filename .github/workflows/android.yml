@@ -1,0 +1,204 @@
+# Builds the WatchWhatWhere Android app on GitHub's runners.
+#
+# Every run produces:
+#   - watchwhatwhere-<version>-debug.apk   install on a phone to test ("WatchWhatWhere Debug",
+#                                          installs next to the Play Store app)
+#   - watchwhatwhere-<version>-release.aab upload to Google Play (only when the upload key
+#                                          secrets are set; see below)
+# Pushes to main also refresh the "debug-latest" pre-release, so the newest debug APK has a
+# fixed download link you can open on the phone. Tags v* get a normal GitHub release.
+#
+# Release signing secrets (Settings > Secrets and variables > Actions):
+#   ANDROID_KEYSTORE_BASE64   base64 of the upload keystore (.jks / .keystore)
+#   ANDROID_KEYSTORE_PASSWORD keystore password
+#   ANDROID_KEY_ALIAS         key alias
+#   ANDROID_KEY_PASSWORD      key password
+#
+# Only GitHub's own actions are used (owner rule: no third-party actions); everything else is
+# the runner's preinstalled Android SDK, JDK, gh and shell tools.
+name: Android build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      signed: ${{ steps.signing.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the Gradle wrapper jar
+        # The official gradle-wrapper.jar (identical for Gradle 9.2.1 .. current). If this
+        # fails, the jar was changed: compare it with https://gradle.org/release-checksums/.
+        run: echo "423cb469ccc0ecc31f0e4e1c309976198ccb734cdcbb7029d4bda0f18f57e8d9  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: App version
+        id: version
+        run: |
+          name=$(sed -nE 's/^\s*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -1)
+          code=$(sed -nE 's/^\s*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -1)
+          echo "version=${name}-${code}" >> "$GITHUB_OUTPUT"
+          echo "Version ${name} (${code})"
+
+      - name: Release signing key
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::ANDROID_KEYSTORE_BASE64 is not set: the release AAB will be unsigned and is not published."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build, test and lint
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon --stacktrace assembleDebug bundleRelease testDebugUnitTest lintDebug assembleDebugAndroidTest
+
+      - name: 16 KB page size check
+        run: bash .github/scripts/check-16kb.sh app/build/outputs/apk/debug/app-debug.apk app/build/outputs/bundle/release/app-release.aab
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
+
+      - name: Collect outputs
+        if: always()
+        run: |
+          mkdir -p out
+          v="${{ steps.version.outputs.version }}"
+          [ -f app/build/outputs/apk/debug/app-debug.apk ] && cp app/build/outputs/apk/debug/app-debug.apk "out/watchwhatwhere-${v}-debug.apk"
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+            cp app/build/outputs/bundle/release/app-release.aab "out/watchwhatwhere-${v}-release.aab"
+          fi
+          [ -f app/build/outputs/mapping/release/mapping.txt ] && cp app/build/outputs/mapping/release/mapping.txt "out/mapping-${v}.txt"
+          ls -la out
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debug-apk
+          path: out/*-debug.apk
+          if-no-files-found: warn
+
+      - name: Upload release AAB
+        if: steps.signing.outputs.signed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-aab
+          path: |
+            out/*-release.aab
+            out/mapping-*.txt
+          if-no-files-found: warn
+
+      - name: Upload test-only APKs (for the emulator job)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-apks
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reports
+          path: |
+            app/build/reports/
+            app/build/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # Launches the debug build on an Android emulator and runs the smoke tests (app starts,
+  # home loads from the live site, browse/search/title screens open, offline cache works).
+  # Screenshots are uploaded as an artifact.
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-apks
+          path: apks
+      - name: Run smoke tests on an emulator
+        run: bash .github/scripts/emulator-smoke.sh apks
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emulator-results
+          path: emulator-out/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  publish:
+    needs: [build, emulator]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: debug-apk
+          path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build.outputs.signed == 'true'
+        with:
+          name: release-aab
+          path: out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la out
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            gh release create "${GITHUB_REF_NAME}" out/* --title "WatchWhatWhere ${GITHUB_REF_NAME}" --generate-notes --verify-tag
+          else
+            # Rolling pre-release with the newest debug APK only (the release AAB stays in the
+            # run's artifacts, which need a GitHub login).
+            gh release delete debug-latest --yes --cleanup-tag || true
+            gh release create debug-latest out/*-debug.apk --prerelease --target "${GITHUB_SHA}" \
+              --title "Latest debug build (${{ needs.build.outputs.version }})" \
+              --notes "Debug build of ${GITHUB_SHA::7} for testing. Installs next to the Play Store app as \"WatchWhatWhere Debug\". Not for the Play Store."
+          fi

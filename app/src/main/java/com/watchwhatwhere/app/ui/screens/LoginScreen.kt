@@ -1,391 +1,280 @@
-@file:Suppress("DEPRECATION")
 package com.watchwhatwhere.app.ui.screens
 
-import android.app.Activity
-import android.content.Intent
+import android.content.Context
 import android.net.Uri
-import android.util.Log
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.android.gms.common.api.ApiException
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.watchwhatwhere.app.BuildConfig
 import com.watchwhatwhere.app.R
-import com.watchwhatwhere.app.data.model.AuthConfig
-import com.watchwhatwhere.app.ui.components.OAuthWebViewOverlay
+import com.watchwhatwhere.app.data.model.SignInResult
+import com.watchwhatwhere.app.data.repository.AuthRepository
+import com.watchwhatwhere.app.data.repository.MobileConfigRepository
+import com.watchwhatwhere.app.ui.LocalWebSignInLauncher
+import com.watchwhatwhere.app.ui.SiteLinks
+import com.watchwhatwhere.app.ui.openWebPage
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import javax.inject.Inject
 
-private const val TAG = "LoginScreen"
+// The site's Google web client: Credential Manager returns ID tokens for this audience, which
+// is what the server verifies (config google_audiences). Overridden by the live mobileconfig.
+private const val FALLBACK_GOOGLE_WEB_CLIENT_ID =
+    "1062416956606-bqnic83qs3knun983kahmkea8m82u8n4.apps.googleusercontent.com"
 
-// Brand colors for OAuth buttons
-private val GoogleRed = Color(0xFFDB4437)
-private val FacebookBlue = Color(0xFF1877F2)
-private val MicrosoftBlue = Color(0xFF00A4EF)
-private val DiscordPurple = Color(0xFF5865F2)
+@HiltViewModel
+class LoginViewModel @Inject constructor(
+    private val auth: AuthRepository,
+    private val configRepository: MobileConfigRepository
+) : ViewModel() {
 
-// Fallback constants — only used if config hasn't loaded yet
-private const val FALLBACK_GOOGLE_WEB_CLIENT_ID = "1062416956606-bqnic83qs3knun983kahmkea8m82u8n4.apps.googleusercontent.com"
+    val signingIn: StateFlow<Boolean> = auth.signingIn
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            auth.signInResults.collect { result ->
+                if (result is SignInResult.Failed) _message.value = result.message
+            }
+        }
+    }
+
+    val googleClientId: String
+        get() = configRepository.config.value?.auth?.providers
+            ?.firstOrNull { it.id == "google" }?.clientIdWeb?.ifBlank { null }
+            ?: FALLBACK_GOOGLE_WEB_CLIENT_ID
+
+    /** Providers can be switched off from the live mobileconfig.json (auth.providers[].enabled). */
+    fun isEnabled(provider: String): Boolean =
+        configRepository.config.value?.auth?.providers?.firstOrNull { it.id == provider }?.enabled ?: true
+
+    fun webSignInUri(provider: String?): Uri {
+        _message.value = null
+        return auth.startWebSignIn(provider)
+    }
+
+    fun signInWithGoogleToken(idToken: String) {
+        _message.value = null
+        viewModelScope.launch {
+            val result = auth.signInWithGoogleIdToken(idToken)
+            if (result is SignInResult.Failed) _message.value = result.message
+        }
+    }
+
+    fun showMessage(text: String?) {
+        _message.value = text
+    }
+}
+
+private sealed class GoogleResult {
+    data class Token(val idToken: String) : GoogleResult()
+    object Cancelled : GoogleResult()
+    /** No Google Play services, no Google account, or not configured for this signing key. */
+    object Unavailable : GoogleResult()
+}
+
+/** Android's Credential Manager "Sign in with Google" sheet, returning a Google ID token. */
+private suspend fun requestGoogleIdToken(context: Context, serverClientId: String): GoogleResult {
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(GetSignInWithGoogleOption.Builder(serverClientId).build())
+        .build()
+    return try {
+        val credential = CredentialManager.create(context).getCredential(context, request).credential
+        if (credential is CustomCredential &&
+            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        ) {
+            GoogleResult.Token(GoogleIdTokenCredential.createFrom(credential.data).idToken)
+        } else {
+            GoogleResult.Unavailable
+        }
+    } catch (e: GetCredentialCancellationException) {
+        GoogleResult.Cancelled
+    } catch (e: GetCredentialException) {
+        GoogleResult.Unavailable
+    } catch (e: GoogleIdTokenParsingException) {
+        GoogleResult.Unavailable
+    }
+}
 
 /**
- * Login screen showing OAuth provider buttons.
- * All auth parameters (client IDs, URLs, scopes) are read from MobileConfig.
- * Google uses native Google Sign-In SDK (no browser).
- * Other providers use an in-app WebView that shares cookies with OkHttp.
+ * Sign-in screen. Google uses the system sheet when it can; every provider (and Google as a
+ * fallback) can sign in through the website in a secure browser tab. No provider SDKs.
  */
 @Composable
-fun LoginScreen(
-    authConfig: AuthConfig = AuthConfig(),
-    baseUrl: String = "https://watchwhatwhere.com",
-    appVersion: String = "",
-    onLoginComplete: () -> Unit,
-    onCheckSession: () -> Unit = {},
-    onGoogleToken: (String) -> Unit = {},
-    onOAuthCode: (code: String, provider: String, codeVerifier: String?, clientId: String, redirectUri: String, tokenEndpoint: String) -> Unit = { _, _, _, _, _, _ -> },
-    onOAuthRedirect: (String) -> Unit = {},
-    onFacebookToken: (String) -> Unit = {},
-    generatePkce: () -> Pair<String, String> = { Pair("", "") },
-    onCheckForUpdates: (() -> Unit)? = null,
-    prefetchStatusText: String? = null,
-    onContactClick: (() -> Unit)? = null
-) {
+fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
     val context = LocalContext.current
-    
-    // Resolve auth values from config
-    val googleProvider = authConfig.providers.firstOrNull { it.id == "google" }
-    val facebookProvider = authConfig.providers.firstOrNull { it.id == "facebook" }
-    val microsoftProvider = authConfig.providers.firstOrNull { it.id == "microsoft" }
-    val discordProvider = authConfig.providers.firstOrNull { it.id == "discord" }
-    
-    val googleWebClientId = googleProvider?.clientIdWeb?.ifBlank { null }
-        ?: FALLBACK_GOOGLE_WEB_CLIENT_ID
-    // OAuth redirect goes to web server (to exchange code + set cookie)
-    val redirectUri = "${baseUrl.trimEnd('/')}${authConfig.redirectUri}"
-    
-    // State for WebView OAuth overlay
-    var oauthUrl by remember { mutableStateOf<String?>(null) }
-    var isLoading by remember { mutableStateOf(false) }
-    // PKCE state — stored when opening Microsoft WebView, used on code capture
-    var currentCodeVerifier by remember { mutableStateOf<String?>(null) }
-    var currentClientId by remember { mutableStateOf("") }
-    var currentTokenEndpoint by remember { mutableStateOf("") }
-    var currentProvider by remember { mutableStateOf("") }
-    
-    // Google Sign-In launcher
-    val googleSignInLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            try {
-                val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
-                val account = task.getResult(ApiException::class.java)
-                val idToken = account?.idToken
-                if (idToken != null) {
-                    Log.d(TAG, "Google Sign-In success, got ID token")
-                    isLoading = true
-                    onGoogleToken(idToken)
-                } else {
-                    Log.e(TAG, "Google Sign-In: no ID token")
-                    Toast.makeText(context, "Sign-in failed: no token received", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: ApiException) {
-                Log.e(TAG, "Google Sign-In failed: ${e.statusCode}", e)
-                Toast.makeText(context, "Sign-in failed: ${e.message}", Toast.LENGTH_SHORT).show()
+    val webSignIn = LocalWebSignInLauncher.current
+    val scope = rememberCoroutineScope()
+    val signingIn by viewModel.signingIn.collectAsState()
+    val message by viewModel.message.collectAsState()
+    var googleBusy by rememberSaveable { mutableStateOf(false) }
+    val busy = signingIn || googleBusy
+
+    fun signInOnWeb(provider: String?) = webSignIn.launch(viewModel.webSignInUri(provider))
+
+    fun signInWithGoogle() {
+        scope.launch {
+            googleBusy = true
+            viewModel.showMessage(null)
+            when (val result = requestGoogleIdToken(context, viewModel.googleClientId)) {
+                is GoogleResult.Token -> viewModel.signInWithGoogleToken(result.idToken)
+                GoogleResult.Cancelled -> Unit
+                GoogleResult.Unavailable -> signInOnWeb("google")
             }
-        } else {
-            Log.d(TAG, "Google Sign-In cancelled: resultCode=${result.resultCode}")
+            googleBusy = false
         }
     }
-    
-    // Trigger native Google Sign-In
-    fun startGoogleSignIn() {
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestIdToken(googleWebClientId)
-            .requestEmail()
-            .requestProfile()
-            .build()
-        val client = GoogleSignIn.getClient(context, gso)
-        // Sign out first to ensure account picker always shows
-        client.signOut().addOnCompleteListener {
-            googleSignInLauncher.launch(client.signInIntent)
-        }
-    }
-    
-    // Build OAuth URLs from config
-    fun buildFacebookUrl(): String {
-        val appId = facebookProvider?.appId ?: "1255053839334994"
-        val sdkVersion = facebookProvider?.sdkVersion ?: "v25.0"
-        val scopes = facebookProvider?.scopes?.joinToString(",") ?: "email,public_profile"
-        currentProvider = "facebook"
-        currentClientId = appId
-        currentCodeVerifier = null
-        currentTokenEndpoint = ""  // Not needed for implicit flow
-        return "https://www.facebook.com/$sdkVersion/dialog/oauth" +
-            "?client_id=$appId" +
-            "&redirect_uri=$redirectUri" +
-            "&scope=$scopes" +
-            "&response_type=token"
-    }
-    
-    
-    fun buildMicrosoftUrl(): String {
-        val clientId = microsoftProvider?.clientIdWeb ?: "5ecbbfce-36d7-4fb4-91fd-457b6ba44fc3"
-        val authority = microsoftProvider?.authority ?: "https://login.microsoftonline.com/common"
-        val scopes = microsoftProvider?.scopes?.joinToString("%20") ?: "openid%20profile%20email%20User.Read"
-        val statePrefix = microsoftProvider?.statePrefix ?: "microsoft:"
-        // Generate PKCE for Microsoft (required for public client)
-        val (verifier, challenge) = generatePkce()
-        currentCodeVerifier = verifier
-        currentClientId = clientId
-        currentProvider = "microsoft"
-        currentTokenEndpoint = "$authority/oauth2/v2.0/token"
-        return "$authority/oauth2/v2.0/authorize" +
-            "?client_id=$clientId" +
-            "&redirect_uri=$redirectUri" +
-            "&response_type=code" +
-            "&scope=$scopes" +
-            "&state=$statePrefix" +
-            "&code_challenge=$challenge" +
-            "&code_challenge_method=S256"
-    }
-    
-    // Also generate PKCE for Discord (in case it needs it)
-    fun buildDiscordUrl(): String {
-        val clientId = discordProvider?.clientIdWeb ?: "1472675384414834850"
-        val authUrl = discordProvider?.authUrl ?: "https://discord.com/oauth2/authorize"
-        val scopes = discordProvider?.scopes?.joinToString("%20") ?: "identify%20email"
-        val statePrefix = discordProvider?.statePrefix ?: "discord:"
-        currentCodeVerifier = null  // Discord doesn't need PKCE
-        currentClientId = clientId
-        currentProvider = "discord"
-        currentTokenEndpoint = "https://discord.com/api/oauth2/token"
-        return "$authUrl" +
-            "?client_id=$clientId" +
-            "&redirect_uri=$redirectUri" +
-            "&response_type=code" +
-            "&scope=$scopes" +
-            "&state=$statePrefix"
-    }
-    
-    // OAuth WebView overlay — shown when a non-Google provider is selected
-    oauthUrl?.let { url ->
-        OAuthWebViewOverlay(
-            authUrl = url,
-            baseUrl = baseUrl,
-            onAuthCodeCaptured = { code, state ->
-                Log.d(TAG, "Auth code captured for provider=$currentProvider")
-                oauthUrl = null
-                if (code.startsWith("access_token:")) {
-                    // Facebook implicit flow: token received directly, skip code exchange
-                    val accessToken = code.removePrefix("access_token:")
-                    Log.d(TAG, "Facebook access token received directly")
-                    onFacebookToken(accessToken)
-                } else if (currentProvider == "microsoft") {
-                    // Microsoft: client-side token exchange with PKCE
-                    onOAuthCode(code, currentProvider, currentCodeVerifier, currentClientId, redirectUri, currentTokenEndpoint)
-                } else {
-                    // Discord: relay redirect URL to server for server-side code exchange
-                    val fullRedirectUrl = "$redirectUri?code=${java.net.URLEncoder.encode(code, "UTF-8")}&state=${java.net.URLEncoder.encode(state ?: "", "UTF-8")}"
-                    Log.d(TAG, "Relaying redirect URL to server: $fullRedirectUrl")
-                    onOAuthRedirect(fullRedirectUrl)
-                }
-            },
-            onDismiss = {
-                Log.d(TAG, "WebView dismissed")
-                oauthUrl = null
-            }
-        )
-    }
-    
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(32.dp),
+                    .safeDrawingPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.Center
             ) {
-              // Main content centered
-              Spacer(modifier = Modifier.weight(1f))
-              Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                // App branding
-                Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                    contentDescription = "WatchWhatWhere",
-                    modifier = Modifier.size(96.dp)
-                )
-                
-                Spacer(modifier = Modifier.height(32.dp))
-                
-                // Google — native sign-in
-                if (googleProvider?.enabled != false) {
-                    OAuthButton(
-                        text = "Continue with Google",
-                        backgroundColor = GoogleRed,
-                        enabled = !isLoading,
-                        onClick = { startGoogleSignIn() }
+                Column(
+                    modifier = Modifier.widthIn(max = 420.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                        contentDescription = null,
+                        modifier = Modifier.size(96.dp)
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-                
-                // Facebook — WebView
-                if (facebookProvider?.enabled != false) {
-                    OAuthButton(
-                        text = "Continue with Facebook",
-                        backgroundColor = FacebookBlue,
-                        enabled = !isLoading,
-                        onClick = { oauthUrl = buildFacebookUrl() }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "Sign in to WatchWhatWhere",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-                
-                // Microsoft — WebView
-                if (microsoftProvider?.enabled != false) {
-                    OAuthButton(
-                        text = "Continue with Microsoft",
-                        backgroundColor = MicrosoftBlue,
-                        enabled = !isLoading,
-                        onClick = { oauthUrl = buildMicrosoftUrl() }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Keep lists, rate and review titles, and choose your streaming services.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-                
-                // Discord — WebView
-                if (discordProvider?.enabled != false) {
-                    OAuthButton(
-                        text = "Continue with Discord",
-                        backgroundColor = DiscordPurple,
-                        enabled = !isLoading,
-                        onClick = { oauthUrl = buildDiscordUrl() }
-                    )
-                }
-                
+                    Spacer(Modifier.height(32.dp))
 
-              }
-                
-              Spacer(modifier = Modifier.weight(1f))
-                
-              // Bottom section: Check for Updates + version
-              Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                  if (onCheckForUpdates != null) {
-                      var updateCheckMessage by remember { mutableStateOf("") }
-                      if (updateCheckMessage.isNotEmpty()) {
-                          Text(
-                              text = updateCheckMessage,
-                              style = MaterialTheme.typography.bodySmall,
-                              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                          )
-                          Spacer(modifier = Modifier.height(4.dp))
-                      }
-                      TextButton(
-                          onClick = {
-                              updateCheckMessage = "Checking..."
-                              onCheckForUpdates()
-                              updateCheckMessage = "✓ Config refreshed"
-                          }
-                      ) {
-                          Text(
-                              text = "Check for Updates",
-                              style = MaterialTheme.typography.bodyMedium
-                          )
-                      }
-                  }
-                  if (appVersion.isNotEmpty()) {
-                      Spacer(modifier = Modifier.height(4.dp))
-                      Text(
-                          text = "Version $appVersion",
-                          style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                      )
-                  }
-                  prefetchStatusText?.let { status ->
-                      Spacer(modifier = Modifier.height(4.dp))
-                      Text(
-                          text = status,
-                          style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                      )
-                  }
-                  Spacer(modifier = Modifier.height(8.dp))
-                  Row(
-                      horizontalArrangement = Arrangement.Center,
-                      modifier = Modifier.fillMaxWidth()
-                  ) {
-                      TextButton(onClick = {
-                          context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("${baseUrl}/tos")))
-                      }) {
-                          Text(
-                              text = "Terms of Service",
-                              style = MaterialTheme.typography.bodySmall,
-                              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                          )
-                      }
-                      Text(
-                          text = "·",
-                          style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
-                          modifier = Modifier.align(Alignment.CenterVertically)
-                      )
-                      TextButton(onClick = {
-                          context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("${baseUrl}/privacy")))
-                      }) {
-                          Text(
-                              text = "Privacy Policy",
-                              style = MaterialTheme.typography.bodySmall,
-                              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                          )
-                      }
-                      
-                      // Help / Contact button
-                      if (onContactClick != null) {
-                          Text(
-                              text = "·",
-                              style = MaterialTheme.typography.bodySmall,
-                              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                          )
-                          TextButton(onClick = onContactClick) {
-                              Text(
-                                  text = "Help",
-                                  style = MaterialTheme.typography.bodySmall,
-                                  color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                              )
-                          }
-                      }
-                  }
-              }
+                    if (viewModel.isEnabled("google")) {
+                        ProviderButton("Continue with Google", Color.White, Color(0xFF1F1F1F), !busy) { signInWithGoogle() }
+                    }
+                    if (viewModel.isEnabled("microsoft")) {
+                        ProviderButton("Continue with Microsoft", Color(0xFF2F2F2F), Color.White, !busy) { signInOnWeb("microsoft") }
+                    }
+                    if (viewModel.isEnabled("facebook")) {
+                        ProviderButton("Continue with Facebook", Color(0xFF1877F2), Color.White, !busy) { signInOnWeb("facebook") }
+                    }
+                    if (viewModel.isEnabled("discord")) {
+                        ProviderButton("Continue with Discord", Color(0xFF5865F2), Color.White, !busy) { signInOnWeb("discord") }
+                    }
+
+                    message?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "Microsoft, Facebook and Discord sign in on watchwhatwhere.com in a secure browser tab.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(Modifier.height(24.dp))
+                    Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { context.openWebPage(SiteLinks.terms) }) { Text("Terms") }
+                        TextButton(onClick = { context.openWebPage(SiteLinks.privacy) }) { Text("Privacy") }
+                        TextButton(onClick = { context.openWebPage(SiteLinks.contact) }) { Text("Help") }
+                    }
+                    Text(
+                        text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            
-            // Loading overlay
-            if (isLoading) {
+
+            if (busy) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.7f)
+                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.75f)
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text("Signing in...")
-                        }
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(16.dp))
+                        Text("Signing in…")
                     }
                 }
             }
@@ -394,28 +283,23 @@ fun LoginScreen(
 }
 
 @Composable
-private fun OAuthButton(
+private fun ProviderButton(
     text: String,
-    backgroundColor: Color,
-    enabled: Boolean = true,
+    container: Color,
+    content: Color,
+    enabled: Boolean,
     onClick: () -> Unit
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier
+            .padding(bottom = 12.dp)
             .fillMaxWidth()
-            .height(52.dp),
+            .heightIn(min = 52.dp),
         shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = backgroundColor
-        )
+        colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = content)
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White
-        )
+        Text(text = text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     }
 }

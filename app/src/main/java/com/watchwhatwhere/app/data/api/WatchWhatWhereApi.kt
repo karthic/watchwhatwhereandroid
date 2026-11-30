@@ -2,6 +2,7 @@ package com.watchwhatwhere.app.data.api
 
 import com.watchwhatwhere.app.data.model.*
 import okhttp3.ResponseBody
+import retrofit2.Response
 import retrofit2.http.Field
 import retrofit2.http.FieldMap
 import retrofit2.http.FormUrlEncoded
@@ -10,10 +11,6 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 
 interface WatchWhatWhereApi {
-    
-    companion object {
-        const val BASE_URL = "https://watchwhatwhere.com/"
-    }
     
     // ─────────────────────────────────────────────
     // Auth endpoints (still POST to getdata.php)
@@ -40,6 +37,29 @@ interface WatchWhatWhereApi {
         @Field("do") doAction: String = "get",
         @FieldMap fields: Map<String, String>
     ): ResponseBody
+
+    /**
+     * End the session on the server (deletes its token file) and clear the session cookies.
+     */
+    @FormUrlEncoded
+    @POST("inputs/getdata.php")
+    suspend fun logout(
+        @Field("func") func: String = "logout",
+        @Field("do") doAction: String = "get"
+    ): Response<ResponseBody>
+
+    /**
+     * Redeem a one-time sign-in ticket from https://watchwhatwhere.com/app-login
+     * (server: inputs/app_auth.php). Sets the session cookies on success: {"ok":true}.
+     */
+    @FormUrlEncoded
+    @POST("inputs/app_auth.php")
+    suspend fun redeemSignInTicket(
+        @Field("action") action: String = "redeem",
+        @Field("app") app: String,
+        @Field("ticket") ticket: String,
+        @Field("verifier") verifier: String
+    ): Response<ResponseBody>
     
     // ─────────────────────────────────────────────
     // Public data endpoints (GET /jsonc/...)
@@ -182,21 +202,4 @@ interface WatchWhatWhereApi {
         @Path("genre") genre: String,
         @Path("offset") offset: Int
     ): List<TitleItemWrapper>
-    
-    // ─────────────────────────────────────────────
-    // Contact form (POST to contact_submit.php)
-    // ─────────────────────────────────────────────
-    
-    /**
-     * Submit a contact form message.
-     */
-    @FormUrlEncoded
-    @POST("inputs/contact_submit.php")
-    suspend fun submitContact(
-        @Field("name") name: String,
-        @Field("email") email: String,
-        @Field("message") message: String,
-        @Field("company") company: String = "",  // honeypot field
-        @Field("site") site: String = "WatchWhatWhere"
-    ): ResponseBody
 }

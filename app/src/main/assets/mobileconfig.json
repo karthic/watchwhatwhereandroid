@@ -2,12 +2,12 @@
   "app": {
     "description": "Application metadata and store links",
     "name": "WatchWhatWhere",
-    "version": "1.0.3",
-    "minVersion": "1.0.0",
+    "version": "1.0.8",
+    "minVersion": "1.0.6",
     "baseUrl": "https://watchwhatwhere.com",
     "updateUrl": "https://watchwhatwhere.com/mobileconfig.json",
     "appStoreUrl": "",
-    "playStoreUrl": "",
+    "playStoreUrl": "https://play.google.com/store/apps/details?id=com.watchwhatwhere.app",
     "contactEmail": "",
     "privacyPolicyUrl": "https://watchwhatwhere.com/privacy",
     "termsOfServiceUrl": "https://watchwhatwhere.com/tos"
@@ -62,6 +62,7 @@
         "enabled": true,
         "clientIdWeb": "1062416956606-bqnic83qs3knun983kahmkea8m82u8n4.apps.googleusercontent.com",
         "clientIdAndroid": "1062416956606-8rtb5ruefd72ml87s1lcdkkqsh0keo94.apps.googleusercontent.com",
+        "clientIdIOS": "1062416956606-b5ts6naemtsif18g6q88iqcla2427r8p.apps.googleusercontent.com",
         "authUrl": "https://accounts.google.com/o/oauth2/v2/auth",
         "scopes": [
           "openid",
@@ -87,7 +88,6 @@
           "public_profile"
         ],
         "graphFields": "id,name,email,picture.width(200)",
-        "statePrefix": "facebook:",
         "flowType": "popup"
       },
       {
@@ -206,14 +206,88 @@
         "urlPattern": "/jsonc/prod/{companyId}/{offset?}",
         "offsetSize": 100
       },
+      "prodCompanyInfo": {
+        "description": "Get production company metadata (name, logo, country, homepage)",
+        "method": "GET",
+        "urlPattern": "/jsonc/prod/{companyId}/info"
+      },
+      "providerInfo": {
+        "description": "Get streaming provider metadata (name, logo, homepage)",
+        "method": "GET",
+        "urlPattern": "/jsonc/prov/{source}/info"
+      },
       "search": {
         "description": "Search titles and artists by query",
+        "method": "GET",
+        "urlPattern": "/jsonc/search?q={query}",
+        "notes": "Returns matching titles and artists. Legacy POST to getdata.php (func=search) also supported."
+      },
+      "genreDescriptions": {
+        "description": "Static JSON mapping genre names to human-readable descriptions",
+        "method": "GET",
+        "url": "/dumpeddata/genre_descriptions.json"
+      },
+      "unmatchedTitles": {
+        "description": "Browse unmatched watch URLs (titles with streaming data but no catalog match) with pagination",
+        "method": "GET",
+        "urlPattern": "/jsonc/unmatched/{offset}",
+        "offsetSize": 100
+      },
+      "unmatchedProviders": {
+        "description": "Provider logo/label map for unmatched titles",
+        "method": "GET",
+        "url": "/jsonc/unmatched/providers"
+      },
+      "avatarTemplates": {
+        "description": "Avatar template definitions — base images and color masks for profile avatar customization",
+        "method": "GET",
+        "url": "/img/templateavatars/avatars.json",
+        "notes": "Append ?v={timestamp} to bust cache. Each template has a base image and named mask layers (skin, hair, shirt)."
+      },
+      "contactSubmit": {
+        "description": "Submit a contact form message",
         "method": "POST",
+        "url": "/inputs/contact_submit.php",
         "requiresAuth": false,
         "params": {
-          "func": "search",
-          "do": "get",
-          "q": null
+          "name": "string",
+          "email": "string",
+          "message": "string"
+        }
+      },
+      "deleteAccount": {
+        "description": "Request or confirm account deletion",
+        "method": "POST",
+        "url": "/inputs/delete_account.php",
+        "requiresAuth": true,
+        "notes": "Two-step process: first POST requests a confirmation email, second POST with confirmation token completes deletion."
+      },
+      "pingTitleArtist": {
+        "description": "Fire-and-forget ping to refresh title or artist metadata cache on pageview",
+        "method": "GET",
+        "url": "/inputs/pingtitleartist.php",
+        "params": {
+          "titleid": "number (for title pages)",
+          "artistid": "number (for artist pages)"
+        },
+        "notes": "One of titleid or artistid is sent. No response data is expected."
+      },
+      "publicProfile": {
+        "description": "Get a public user profile by user hash",
+        "method": "POST",
+        "url": "/inputs/getpublicprofile.php",
+        "requiresAuth": false,
+        "params": {
+          "hash": "string"
+        }
+      },
+      "publicLists": {
+        "description": "Get public shared lists for a user by user hash",
+        "method": "POST",
+        "url": "/inputs/getpubliclists.php",
+        "requiresAuth": false,
+        "params": {
+          "hash": "string"
         }
       },
       "tag": {
@@ -435,26 +509,6 @@
         ],
         "notes": "do:get returns all prefs as {source: status} map. prio = prioritize provider, hide = hide provider. del resets to default (show). Profile page resyncs prefs via do:get each time the providers tab loads."
       },
-      "titlefreewatch": {
-        "description": "Get free watch URLs for a title",
-        "method": "POST",
-        "requiresAuth": false,
-        "params": {
-          "func": "titlefreewatch",
-          "do": "get",
-          "titleid": null
-        }
-      },
-      "title_reviews": {
-        "description": "Get all reviews for a title",
-        "method": "POST",
-        "requiresAuth": false,
-        "params": {
-          "func": "title_reviews",
-          "do": "get",
-          "titleid": null
-        }
-      },
       "profile": {
         "description": "Get or manage user profile and tagged title lists",
         "method": "POST",
@@ -479,8 +533,10 @@
                 "profilename"
               ],
               "optionalParams": [
-                "profileimage"
-              ]
+                "profileimage",
+                "avatar_settings"
+              ],
+              "notes": "avatar_settings is a JSON string containing template key and color values (template, skin_base, skin_accent, hair_base, hair_accent, shirt_base, shirt_accent). Values can be hex colors or 'transparent'."
             },
             "watchlist": {
               "description": "Get titles on user's watchlist (paginated)",
@@ -595,6 +651,50 @@
             "notes": "Removes the corresponding tag from the title. Account deletion is handled via the /delete page form, not this endpoint."
           }
         }
+      },
+      "youtube_playlist": {
+        "description": "Resolve a YouTube playlist into an array of video items",
+        "method": "GET",
+        "url": "/inputs/youtube.php",
+        "params": {
+          "dowhat": "playlist",
+          "id": null
+        },
+        "responseFields": [
+          "success",
+          "playlist_id",
+          "count",
+          "videos"
+        ],
+        "videoItemFields": [
+          "video_id",
+          "title"
+        ],
+        "notes": "Max 500 videos (10 pages × 50). Skips deleted/private videos."
+      },
+      "youtube_video_title": {
+        "description": "Get the title of a single YouTube video by ID",
+        "method": "GET",
+        "url": "/inputs/youtube.php",
+        "params": {
+          "dowhat": "video_title",
+          "id": null
+        },
+        "responseFields": [
+          "success",
+          "video_id",
+          "title"
+        ],
+        "notes": "Video ID must be exactly 11 characters (standard YouTube format)."
+      },
+      "watch_redirect": {
+        "description": "Redirect to a streaming provider's page for a title — logs a click event",
+        "method": "GET",
+        "url": "/inputs/watch.php",
+        "params": {
+          "st": null
+        },
+        "notes": "st param is a base64-encoded JSON object with keys: id (titleId) and wid (watchUrlId). Server resolves the provider URL and performs a 302 redirect."
       }
     }
   },
@@ -680,6 +780,11 @@
         "key": "tvShort",
         "label": "TV Shorts",
         "group": "titleType"
+      },
+      {
+        "key": "videoGame",
+        "label": "Video Games",
+        "group": "titleType"
       }
     ],
     "genres": [
@@ -712,7 +817,7 @@
       "War",
       "Western"
     ],
-    "imageBaseUrl": "",
+    "imageBaseUrl": "https://image.tmdb.org/t/p/",
     "imageSizes": {
       "posterSmall": "w185",
       "posterMedium": "w342",
@@ -731,6 +836,7 @@
       "free",
       "ads",
       "sub",
+      "subscription",
       "plus",
       "flatrate",
       "rent",
@@ -770,6 +876,516 @@
         "label": "Apple TV",
         "viewcost": "sub",
         "logo": "https://watchwhatwhere.com/cachedimages/84/c9/84c9177ed0629c0df8afbd21fa24f9de.jpg"
+      },
+      {
+        "source": "appletvAE",
+        "label": "A&E on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/e7d9ac7e5cce3257db8bc362bf4afa74.png"
+      },
+      {
+        "source": "appletvAECrimeCentral",
+        "label": "A&E Crime Central on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://www.watchwhatwhere.com/img/static/a02ed9265335f37336e831858769b3ef.png?t=1774922283379"
+      },
+      {
+        "source": "appletvALLBLK",
+        "label": "All BLK on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://www.watchwhatwhere.com/img/static/6bdce9f7e2cf35028410aba31b1159a1.png?t=1774922312408"
+      },
+      {
+        "source": "appletvAMC",
+        "label": "AMC+ on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/9aa795ec8421085ccfb73e81ff985bfa.png"
+      },
+      {
+        "source": "appletvAcornTV",
+        "label": "AcornTv on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://www.watchwhatwhere.com/img/static/fe66b1ce58250b6cff10c101fc6a1636.png?t=1774922178031"
+      },
+      {
+        "source": "appletvAppleTV",
+        "label": "Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/966dcb6d476fbca5ae82fa6e4a197e25.png"
+      },
+      {
+        "source": "appletvBBCSelect",
+        "label": "BBC Select on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/12ebb3a22c953fb551b5fef9ba037655.png"
+      },
+      {
+        "source": "appletvBET",
+        "label": "BET+ on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/63a5df100b81e50c343d84c39aee3c2a.png"
+      },
+      {
+        "source": "appletvBFIPlayerClassics",
+        "label": "BFI Player Classics on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/8009d2ac6f8c50a4691497e56641e03d.png"
+      },
+      {
+        "source": "appletvBritBox",
+        "label": "Britbox on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/8e9946ea8b8056f9c9d068ec32766891.png"
+      },
+      {
+        "source": "appletvCBS",
+        "label": "CBS on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/69020bebc3e7dab0a15ce6394bdce617.png"
+      },
+      {
+        "source": "appletvCBSNews",
+        "label": "CBS News on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/2cdf3c5d41d92c0ad341644361a42d8f.png"
+      },
+      {
+        "source": "appletvCJENMSelects",
+        "label": "CJEMM Selects on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/a201d83c0a84b7fb16b6917ae05d5c6f.png"
+      },
+      {
+        "source": "appletvCNN",
+        "label": "CNN on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/fa77ed7e7ad215b69fe8f8bcdf1eb4bb.png"
+      },
+      {
+        "source": "appletvCarnegieHall",
+        "label": "Carnegie Hall on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/17638ac47039f8015381142314b33153.png"
+      },
+      {
+        "source": "appletvCartoonNetwork",
+        "label": "Cartoon Network on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/3a6894ada17d026768a8f0b4a72982d7.png"
+      },
+      {
+        "source": "appletvCinemax",
+        "label": "Cinemax on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/605a126d5fe70245fc334f4c61d13288.png"
+      },
+      {
+        "source": "appletvClassix",
+        "label": "Classix on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/74ac3488200e4830122741ef225d4c45.png"
+      },
+      {
+        "source": "appletvCrunchyroll",
+        "label": "Crunchy Roll on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/e8c95e71d88868919324e045e7bdcc36.png"
+      },
+      {
+        "source": "appletvCuriosityStream",
+        "label": "Curiosity Stream on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/e97a9a838450e23827697afa7987d38e.png"
+      },
+      {
+        "source": "appletvDisney",
+        "label": "Disney on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/08e1c478c2d71508e43525e02977d7ce.png"
+      },
+      {
+        "source": "appletvE",
+        "label": "E on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/92b3271774789676e10544ebac63da38.png"
+      },
+      {
+        "source": "appletvESPN",
+        "label": "ESPN on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/2e2f7183686f30519aa491ac774afeae.png"
+      },
+      {
+        "source": "appletvErosNowSelect",
+        "label": "Eros Now Select on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/da8af59e8c0f2cee53b7fd78a9a36a81.png"
+      },
+      {
+        "source": "appletvF1TV",
+        "label": "F1TV on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/2548d20559e6c563ce749a3e9484cb7d.png"
+      },
+      {
+        "source": "appletvFOXOne",
+        "label": "Fox One on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/f57eebdbdf03b81ec6ee3a17c1d7d5f8.png"
+      },
+      {
+        "source": "appletvFilmRise",
+        "label": "Film Rise on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/8fd6bfa1fd2d1f57e1246064d0859edc.png"
+      },
+      {
+        "source": "appletvFlixLatino",
+        "label": "Flix Latino on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/cdc092e9a6941d18c0f0b99a0de05958.png"
+      },
+      {
+        "source": "appletvFoxNews",
+        "label": "Fox News on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/94af6b1bf6f5c0bb0fb637f7e0656ec6.png"
+      },
+      {
+        "source": "appletvGaia",
+        "label": "Gaia on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/bf1cfe62e489b34bbefcde1c648c4a7c.png"
+      },
+      {
+        "source": "appletvGarage",
+        "label": "Garage on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/22b4cb8eec0442505f76a6941a89d23a.png"
+      },
+      {
+        "source": "appletvGloboplay",
+        "label": "Globo Play on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/a8ca7cbf087c9ca0a5579cfc6cf867e7.png"
+      },
+      {
+        "source": "appletvHBOMax",
+        "label": "HBO Max on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/2f901a245aabccc81c0a42ea0abfc144.png"
+      },
+      {
+        "source": "appletvHISTORY",
+        "label": "History on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/d65a67e108588b3d7cc247a9b96c2268.png"
+      },
+      {
+        "source": "appletvHISTORYVault",
+        "label": "HISTORY Vault on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/ffd04ae6f02c5067f78fcceb89c6d77c.png"
+      },
+      {
+        "source": "appletvHallmark",
+        "label": "Hallmark on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/012c87b7f14485c914cd34f2a72abf57.png"
+      },
+      {
+        "source": "appletvHopster",
+        "label": "Hopster on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/2351a6be517dc759f1ea98ae27af859e.png"
+      },
+      {
+        "source": "appletvHulu",
+        "label": "Hulu on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/72d0ec5a6773766de5866f0fb2eab07d.png"
+      },
+      {
+        "source": "appletvLifetime",
+        "label": "Lifetime on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/b1d855099e2d9882f7fd86843f68bb07.png"
+      },
+      {
+        "source": "appletvLifetimeMovieClub",
+        "label": "Lifetime Movie Club on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/0e28f0b69e3dd60192015d19d5b436f8.png"
+      },
+      {
+        "source": "appletvMGM",
+        "label": "MGM+ on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/d5f84b6e4f6f7df1e965f33f648b4de2.png"
+      },
+      {
+        "source": "appletvMHzChoice",
+        "label": "MHz Choice on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/560d4b8f947af0273779ea6207362d5b.png"
+      },
+      {
+        "source": "appletvMUBI",
+        "label": "MUBI on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/2166293891c39ad71fabc6354bc2819f.png"
+      },
+      {
+        "source": "appletvMagellanTVDocumentaries",
+        "label": "Magellan TV Documentaries on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/a250c96df69990660a034732172335b3.png"
+      },
+      {
+        "source": "appletvMarqueeTV",
+        "label": "Marquee TV on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/041c45c010e1c7151675a33bb94bd2ab.png"
+      },
+      {
+        "source": "appletvMcPeacock",
+        "label": "Peacock on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/a2d190d233879ebf7876633d697f48d3.png"
+      },
+      {
+        "source": "appletvMusic",
+        "label": "Music on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/bfe9144493a00977768176538b3ff195.png"
+      },
+      {
+        "source": "appletvNBC",
+        "label": "NBC on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/2bd26508e79375315b736478866221c1.png"
+      },
+      {
+        "source": "appletvNFL",
+        "label": "NFL on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/e04152b916a17781c0b89922f177acb4.png"
+      },
+      {
+        "source": "appletvNetflix",
+        "label": "Netflix on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/b948cc4799191ffbe5d0cbf6f9b6bf82.jpg"
+      },
+      {
+        "source": "appletvOUTtv",
+        "label": "OUT Tv on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/68678e129722f3796764313bb71bedc1.png"
+      },
+      {
+        "source": "appletvOxygen",
+        "label": "Oxygen on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/96d72a0948073178f857057301cbf4c3.png"
+      },
+      {
+        "source": "appletvPBSKIDSVideo",
+        "label": "PBS Kids on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/f344805b6f789a63889c84a24a55168a.png"
+      },
+      {
+        "source": "appletvPBSLiving",
+        "label": "PBS Living on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/ee2219f291540bf3253a60012ecf8e2d.png"
+      },
+      {
+        "source": "appletvPBSVideo",
+        "label": "PBS on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/05a3737f08f1f2af3611068241d7b6e7.png"
+      },
+      {
+        "source": "appletvParamount",
+        "label": "Paramount+ on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/68000b0b37c6236f3c2e47a08c4e448f.png"
+      },
+      {
+        "source": "appletvPeacock",
+        "label": "Peacock on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/567177c66b691121f6bd283d21e80183.png"
+      },
+      {
+        "source": "appletvPhilo",
+        "label": "Philo on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/ea7e90dba094e843f2274947ebd2d066.png"
+      },
+      {
+        "source": "appletvPlayKids",
+        "label": "Play Kids on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/be15dea0aa80c761b884a847badb403a.png"
+      },
+      {
+        "source": "appletvPlex",
+        "label": "Plex on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/06b443c0720caa1a20edb16bddc79a0d.png"
+      },
+      {
+        "source": "appletvPlutoTV",
+        "label": "Pluto Tv on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/a966546b7868b53fb1ed8cd2557140d6.png"
+      },
+      {
+        "source": "appletvPrimeVideo",
+        "label": "Prime Video on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/2435d86d9827b49df45e7ecce6fcdf33.png"
+      },
+      {
+        "source": "appletvQelloConcerts",
+        "label": "Qello Concerts on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/1d1e9d6f732f419e1acc401ee2c1388d.png"
+      },
+      {
+        "source": "appletvRedBullTV",
+        "label": "Red Bull Tv on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/7644b475d8494953cda13c63a9937b8f.png"
+      },
+      {
+        "source": "appletvSTARZ",
+        "label": "STARZ on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/7e98e6e2e5621014bb15152d04df36b4.png"
+      },
+      {
+        "source": "appletvScreenPix",
+        "label": "Screen Pix on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/0e75ffa1e40215cb7c314dde5998ffe8.png"
+      },
+      {
+        "source": "appletvShudder",
+        "label": "Shudder on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/a902e488129b0b41a782fd0933d780c4.png"
+      },
+      {
+        "source": "appletvSundanceNow",
+        "label": "Sundance Now on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/a40f48dfbb4911d684545174261909f6.png"
+      },
+      {
+        "source": "appletvTastemade",
+        "label": "Tastemade on Apple Tv",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/img/static/7658d11b92f27d64c86236c13f698622.png"
+      },
+      {
+        "source": "appletvTheCW",
+        "label": "The CW on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/2a16809af19eac99f65debe7caae9a31.png"
+      },
+      {
+        "source": "appletvTheGreatCoursesSignatureCollection",
+        "label": "The Great Courses Signature Collection on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/56871d7da363e10971b7e428c1f273f9.png"
+      },
+      {
+        "source": "appletvTravelChannel",
+        "label": "Travel Channel on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/5efe4e7aae52f2b7f64a5431602d6a6e.png"
+      },
+      {
+        "source": "appletvTubi",
+        "label": "Tubi on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/3ef08c4b8d3b7a7a6ad47d5f39a9a494.png"
+      },
+      {
+        "source": "appletvUPFaithFamily",
+        "label": "Up Faith and Family on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/16ed808fef222e63bc2b734d6c78fc46.png"
+      },
+      {
+        "source": "appletvUnivision",
+        "label": "Univision on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/21791b228eb42c04550bf10c3e2ca392.png"
+      },
+      {
+        "source": "appletvUnivisionNow",
+        "label": "Univision Now on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/5deebeb51d11c6c5c432cff224430a1d.png"
+      },
+      {
+        "source": "appletvUpFaithandFamily",
+        "label": "Up Faith and Family on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/cc1a03a4a693280c93a0faf921d55dd5.png"
+      },
+      {
+        "source": "appletvVH1",
+        "label": "VH1 on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/ea1f5eb97003061ae77157258a31a005.png"
+      },
+      {
+        "source": "appletvViX",
+        "label": "ViX on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/61ba51f351fbd89411ef11c80fd7b2bd.png"
+      },
+      {
+        "source": "appletvViki",
+        "label": "Viki on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/b9167c0cbd2a92c9e796a8f309e5dae3.png"
+      },
+      {
+        "source": "appletvWATCHOWN",
+        "label": "Own on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/1cfdc435aedb009f667ca8ea5babc5b4.png"
+      },
+      {
+        "source": "appletvadultswim",
+        "label": "Adult Swim on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/a982b1a68f322d281a5aef9d5575dcab.png"
+      },
+      {
+        "source": "appletvdiscovery",
+        "label": "Discovery on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/185f94bbccf57c360807dcdef24c33ef.png"
+      },
+      {
+        "source": "appletviTunes",
+        "label": "ITunes on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/966dcb6d476fbca5ae82fa6e4a197e25.png"
+      },
+      {
+        "source": "appletvtruTV",
+        "label": "Tru Tv on Apple Tv",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/5b1af36dbb531bbc5b68451e0f98d5d6.png"
       },
       {
         "source": "archiveorg",
@@ -878,6 +1494,12 @@
         "label": "BroadwayHD on Prime",
         "viewcost": "plus",
         "logo": "https://watchwhatwhere.com/img/static/b683d61b0a59e1ae737d503d48f188c5.png"
+      },
+      {
+        "source": "az_brownsugar",
+        "label": "",
+        "viewcost": "plus",
+        "logo": "https://watchwhatwhere.com/cachedimages/a0/b3/a0b3c6c2f170517d4182d6aaa3175644.jpg"
       },
       {
         "source": "az_buy",
@@ -1054,6 +1676,12 @@
         "logo": "https://watchwhatwhere.com/img/static/42b37c1d73a090ee71495c652ff18740.png"
       },
       {
+        "source": "az_fitfusion",
+        "label": "Fit Fusion on Prime",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/img/static/9a7f53708debde597eb1aa14ec4cf476.png"
+      },
+      {
         "source": "az_flixlatino",
         "label": "FlixLatino on Prime",
         "viewcost": "plus",
@@ -1064,6 +1692,12 @@
         "label": "Food Matters TV on Prime",
         "viewcost": "plus",
         "logo": "https://watchwhatwhere.com/img/static/9a5827420ebf75fcb4aae1f5f2e0908b.png"
+      },
+      {
+        "source": "az_foxnationus",
+        "label": "Fox Nation on Prime",
+        "viewcost": "sub",
+        "logo": "https://www.watchwhatwhere.com/img/static/a52326b6a810e6e45d5529faef2cc54e.png?t=1774927989574"
       },
       {
         "source": "az_france_channel",
@@ -1450,6 +2084,12 @@
         "logo": "https://watchwhatwhere.com/img/static/c6b35f1ae72e2e64ffd8b22c0b59e957.png"
       },
       {
+        "source": "az_tennischannelus",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
+      },
+      {
         "source": "az_theafricachannelus",
         "label": "Demand Africa on Prime",
         "viewcost": "plus",
@@ -1516,10 +2156,28 @@
         "logo": "https://watchwhatwhere.com/img/static/e04789ef5ab6a642cd4a0cfa8435514a.png"
       },
       {
+        "source": "az_vdpdesus4rwr3y4v0sv",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
+      },
+      {
+        "source": "az_vdpdreusc2tcmc9g3xj",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
+      },
+      {
         "source": "az_vdpfidusatrhcwdch2v",
         "label": "FidoTV Channel on Prime",
         "viewcost": "plus",
         "logo": "https://watchwhatwhere.com/img/static/ec138c7346aa66609a713e7a34270ca6.png"
+      },
+      {
+        "source": "az_vdpgreusmcewhet31wq",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
       },
       {
         "source": "az_vdpkenusty393s34ds3",
@@ -1528,10 +2186,28 @@
         "logo": "https://watchwhatwhere.com/img/static/4d46f8df5c97b0606a3f3d8d9daa85fd.png"
       },
       {
+        "source": "az_vdpkunuspd97qw8aw6f",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
+      },
+      {
         "source": "az_vdppokuspdzypnep15k",
         "label": "Pokémon on Prime",
         "viewcost": "plus",
         "logo": "https://watchwhatwhere.com/img/static/a43bf9dda73f370ca2d1a4c8cbaf238b.png"
+      },
+      {
+        "source": "az_vdpsleustp3c4418sz1",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
+      },
+      {
+        "source": "az_vdptheusa095c5yr1ny",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
       },
       {
         "source": "az_vdpwatuspt801mb64mm",
@@ -1540,10 +2216,28 @@
         "logo": "https://watchwhatwhere.com/img/static/cdf425ef7f01628d39fb081eb70c3a1e.png"
       },
       {
+        "source": "az_vdpwelusy88tdt5nwq0",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
+      },
+      {
+        "source": "az_vdpyogus499nnea7qm5",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
+      },
+      {
         "source": "az_vdpyoguse9vn6wa0s64",
         "label": "Yoga and Fitness TV on Prime",
         "viewcost": "plus",
         "logo": "https://watchwhatwhere.com/img/static/3502fd025b832b059dd8c74520ad7186.png"
+      },
+      {
+        "source": "az_vdpyogusg2yt8npv2qe",
+        "label": "",
+        "viewcost": "sub",
+        "logo": ""
       },
       {
         "source": "az_vemoxcine",
@@ -1618,6 +2312,12 @@
         "logo": "https://watchwhatwhere.com/cachedimages/84/fc/84fc8295844414c4cbea0ecd4ce75125.jpg"
       },
       {
+        "source": "disney",
+        "label": "Disney Plus",
+        "viewcost": "sub",
+        "logo": "https://watchwhatwhere.com/cachedimages/8d/3d/8d3d877dd50181cb6543eefa6afbda33.jpg"
+      },
+      {
         "source": "distrotv",
         "label": "Distro Tv",
         "viewcost": "free",
@@ -1652,6 +2352,12 @@
         "label": "Filmzie",
         "viewcost": "",
         "logo": "https://watchwhatwhere.com/img/static/7df47fe511b552ed6cf2babea7bfe4d2.png"
+      },
+      {
+        "source": "flixhouse",
+        "label": "FlixHouse",
+        "viewcost": "free",
+        "logo": "https://watchwhatwhere.com/cachedimages/d9/38/d938db215ce7002a0f85a737f7f53104.jpg"
       },
       {
         "source": "glewed",
@@ -1744,6 +2450,24 @@
         "logo": "https://watchwhatwhere.com/cachedimages/c0/96/c0960c866ae72e3b67f800fb3298294b.jpg"
       },
       {
+        "source": "plexbuy",
+        "label": "Plex",
+        "viewcost": "buy",
+        "logo": "https://watchwhatwhere.com/cachedimages/c0/96/c0960c866ae72e3b67f800fb3298294b.jpg"
+      },
+      {
+        "source": "plexfree",
+        "label": "Plex",
+        "viewcost": "free",
+        "logo": "https://watchwhatwhere.com/cachedimages/c0/96/c0960c866ae72e3b67f800fb3298294b.jpg"
+      },
+      {
+        "source": "plexrent",
+        "label": "Plex",
+        "viewcost": "rent",
+        "logo": "https://watchwhatwhere.com/cachedimages/c0/96/c0960c866ae72e3b67f800fb3298294b.jpg"
+      },
+      {
         "source": "pluto",
         "label": "Pluto TV",
         "viewcost": "free",
@@ -1786,6 +2510,12 @@
         "logo": "https://watchwhatwhere.com/img/temp/slingtemplogo.webp"
       },
       {
+        "source": "thecw",
+        "label": "The CW",
+        "viewcost": "free",
+        "logo": "https://watchwhatwhere.com/cachedimages/56/90/569027fd8a03bc4e4c651378b3d80fec.jpg"
+      },
+      {
         "source": "troma",
         "label": "Troma",
         "viewcost": "sub",
@@ -1824,7 +2554,7 @@
     ]
   },
   "pages": {
-    "description": "SPA route patterns. {id} is numeric, {slug} is URL-friendly name, {type} maps to content.types keys, {source} maps to provider source keys.",
+    "description": "SPA route patterns. {id} is numeric, {slug} is URL-friendly name, {type} maps to content.types keys, {source} maps to provider source keys, {hash} is a hex string identifier.",
     "intro": "/",
     "home": "/home",
     "browse": "/{type}",
@@ -1835,13 +2565,20 @@
     "providerList": "/prov",
     "prodCompany": "/prod/{id}-{slug}",
     "list": "/list/{hash}",
+    "lists": "/lists",
     "profile": "/profile",
+    "rooms": "/rooms",
+    "roomView": "/rooms/{hash}",
+    "unmatched": "/unmatched",
+    "userProfile": "/user/{hash}",
+    "userList": "/user/{hash}/{listType}",
     "delete": "/delete",
+    "deleteConfirm": "/delete/confirm/{token}",
     "about": "/about",
     "contact": "/contact",
     "privacy": "/privacy",
     "tos": "/tos",
-    "notes": "Browse and provider pages support genre filtering via URL hash fragment (e.g. /free#Action). List hash is a hex string identifier for shared lists."
+    "notes": "Browse and provider pages support genre filtering via URL hash fragment (e.g. /free#Action). List hash is a hex string identifier for shared lists. userList listType is 'watchlist' or 'seenlist'. deleteConfirm token is a 64-char hex token from the confirmation email."
   },
   "navigation": {
     "description": "Main navigation bar items and profile page tab sections",
@@ -1864,6 +2601,10 @@
       {
         "label": "Providers",
         "page": "providerList"
+      },
+      {
+        "label": "Rooms",
+        "page": "rooms"
       }
     ],
     "profileSections": [
@@ -1873,7 +2614,8 @@
       "rated",
       "reviews",
       "lists",
-      "providers"
+      "providers",
+      "avatar"
     ],
     "notes": "profileSections order matches tab display order. Each maps to a profile sub-page rendered by ProfilePage."
   },
@@ -2077,6 +2819,564 @@
         "hide"
       ],
       "notes": "prio = prioritize (show first), hide = hidden from results. Default state is show (no preference stored)."
+    }
+  },
+  "rooms": {
+    "description": "Watch Rooms — real-time synchronized video watching with chat, queues, and host controls. Uses a PHP REST API for room/member CRUD and a Python WebSocket server for real-time state.",
+    "restEndpoint": "/inputs/rooms.php",
+    "restContentType": "application/x-www-form-urlencoded",
+    "credentialsMode": "include",
+    "roomCountsEndpoint": {
+      "description": "Get live online viewer counts for all rooms (proxied from WebSocket server)",
+      "method": "GET",
+      "url": "/inputs/room_counts.php",
+      "response": "Object mapping room hash → online count, e.g. { \"abc123def456\": 3 }"
+    },
+    "webSocket": {
+      "description": "WebSocket connection for real-time room features (chat, video sync, playback control)",
+      "urlPattern": "wss://{host}/websocket",
+      "authFlow": [
+        "1. POST /inputs/rooms.php with dowhat=getauth (logged in) or dowhat=getguestauth (anonymous) to get a one-time token",
+        "2. Open WebSocket connection to wss://{host}/websocket",
+        "3. Send { type: 'auth', token: '{token}' }",
+        "4. Receive { type: 'auth_ok' } on success",
+        "5. Send { type: 'join_room', room_hash: '{hash}' }",
+        "6. Receive { type: 'room_state', ... } with full room info"
+      ],
+      "clientMessages": {
+        "auth": {
+          "description": "Authenticate the WebSocket connection",
+          "params": {
+            "token": "string — one-time auth token from PHP"
+          }
+        },
+        "join_room": {
+          "description": "Join a watch room",
+          "params": {
+            "room_hash": "string"
+          }
+        },
+        "leave_room": {
+          "description": "Leave the current room"
+        },
+        "chat": {
+          "description": "Send a chat message to the room",
+          "params": {
+            "message": "string (max 500 chars)"
+          }
+        },
+        "whisper": {
+          "description": "Send a private message to a specific user",
+          "params": {
+            "target_userid": "string",
+            "message": "string"
+          }
+        },
+        "queue_video": {
+          "description": "Add a video to the room's queue (host only)",
+          "params": {
+            "video_id": "string",
+            "title": "string"
+          }
+        },
+        "remove_queue": {
+          "description": "Remove a video from the queue by index (host only)",
+          "params": {
+            "index": "number"
+          }
+        },
+        "clear_queue": {
+          "description": "Clear all videos from the queue (host only)"
+        },
+        "play_next": {
+          "description": "Advance to the next video in the queue (host only)"
+        },
+        "play_at_index": {
+          "description": "Play a specific video from the queue by index (host only)",
+          "params": {
+            "index": "number"
+          }
+        },
+        "playback_control": {
+          "description": "Control playback — pause, resume, or seek (active host only)",
+          "params": {
+            "action": "pause | resume | seek",
+            "time": "number (seconds)"
+          },
+          "notes": "Only the active host can control playback. Guests who are active host can also control."
+        },
+        "video_ended": {
+          "description": "Report that the current video has ended (auto-plays next, loops to start at end of queue)"
+        },
+        "video_unavailable": {
+          "description": "Report the current video is unavailable (removes from queue, advances)"
+        },
+        "request_sync": {
+          "description": "Viewer requests sync from the active host"
+        },
+        "sync_response": {
+          "description": "Host responds with current playback state",
+          "params": {
+            "requester": "string",
+            "time": "number",
+            "playing": "boolean"
+          }
+        },
+        "refresh_room": {
+          "description": "Reload room settings from DB and broadcast to all clients (owner only)"
+        },
+        "set_user_role": {
+          "description": "Set a member's role (owner/mod only)",
+          "params": {
+            "userid": "string",
+            "role": "ishost | ismod | ismuted | isbanned",
+            "value": "boolean"
+          }
+        },
+        "kick_user": {
+          "description": "Kick a user from the room (owner/mod only)",
+          "params": {
+            "userid": "string"
+          }
+        },
+        "make_host": {
+          "description": "Transfer active host to another user",
+          "params": {
+            "userid": "string"
+          }
+        },
+        "get_members_list": {
+          "description": "Get paginated members list with roles for the admin panel",
+          "params": {
+            "filter": "all | mods | hosts | banned | muted",
+            "page": "number"
+          },
+          "notes": "Returns 20 members per page."
+        },
+        "promote_host": {
+          "description": "Promote a user to approved host (owner only)",
+          "params": {
+            "userid": "string"
+          }
+        },
+        "demote_host": {
+          "description": "Demote a user from approved host (owner only)",
+          "params": {
+            "userid": "string"
+          }
+        },
+        "update_host_mode": {
+          "description": "Change the room's host mode (owner only)",
+          "params": {
+            "mode": "anyone | approved | hostonly"
+          }
+        }
+      },
+      "serverMessages": {
+        "auth_ok": {
+          "description": "Authentication succeeded"
+        },
+        "error": {
+          "description": "Error message from the server",
+          "fields": [
+            "message"
+          ]
+        },
+        "room_state": {
+          "description": "Full room state sent on join",
+          "fields": [
+            "room",
+            "members",
+            "video_queue",
+            "current_video",
+            "current_queue_index",
+            "active_host_id",
+            "designated_hosts",
+            "chat_history",
+            "my_membership"
+          ]
+        },
+        "chat": {
+          "description": "Chat message broadcast",
+          "fields": [
+            "userid",
+            "name",
+            "message",
+            "timestamp"
+          ]
+        },
+        "whisper": {
+          "description": "Private message received",
+          "fields": [
+            "from_userid",
+            "from_name",
+            "message"
+          ]
+        },
+        "members_update": {
+          "description": "Members list changed (join/leave)",
+          "fields": [
+            "members",
+            "joined",
+            "left"
+          ]
+        },
+        "video_loaded": {
+          "description": "A new video has started playing",
+          "fields": [
+            "video_id",
+            "title",
+            "started_at"
+          ]
+        },
+        "playback_control": {
+          "description": "Playback state changed by host",
+          "fields": [
+            "action",
+            "time",
+            "userid"
+          ]
+        },
+        "sync_request": {
+          "description": "A viewer is requesting sync from the host",
+          "fields": [
+            "requester"
+          ]
+        },
+        "sync_response": {
+          "description": "Host's current playback state for syncing",
+          "fields": [
+            "time",
+            "playing"
+          ]
+        },
+        "queue_update": {
+          "description": "Video queue has changed",
+          "fields": [
+            "video_queue",
+            "current_queue_index"
+          ]
+        },
+        "hosts_update": {
+          "description": "Designated hosts or host mode changed",
+          "fields": [
+            "designated_hosts",
+            "host_mode"
+          ]
+        },
+        "user_role_updated": {
+          "description": "A member's role was changed",
+          "fields": [
+            "userid",
+            "roles"
+          ]
+        },
+        "members_list": {
+          "description": "Paginated members list for admin panel",
+          "fields": [
+            "members",
+            "total",
+            "page"
+          ]
+        },
+        "kicked": {
+          "description": "Current user was kicked from the room",
+          "fields": [
+            "message"
+          ]
+        },
+        "video_ended": {
+          "description": "The current video has ended"
+        },
+        "active_host_changed": {
+          "description": "The active host has changed",
+          "fields": [
+            "active_host_id",
+            "active_host_name"
+          ]
+        },
+        "room_refreshed": {
+          "description": "Room settings were updated and reloaded",
+          "fields": [
+            "room"
+          ]
+        }
+      }
+    },
+    "endpoints": {
+      "listrooms": {
+        "description": "List all rooms — returns favorite, owned/elevated, and public rooms",
+        "method": "POST",
+        "requiresAuth": false,
+        "params": {
+          "dowhat": "listrooms"
+        },
+        "responseFields": [
+          "success",
+          "favorite_rooms",
+          "my_rooms",
+          "other_rooms"
+        ],
+        "notes": "Returns different data for logged-in vs anonymous users. Logged-in users get favorite_rooms, my_rooms (owned/mod/host), and other public rooms. Anonymous users get all public rooms in other_rooms."
+      },
+      "getauth": {
+        "description": "Get a one-time WebSocket auth token for logged-in users",
+        "method": "POST",
+        "requiresAuth": true,
+        "params": {
+          "dowhat": "getauth"
+        },
+        "responseFields": [
+          "success",
+          "token",
+          "userid",
+          "name",
+          "picture"
+        ]
+      },
+      "getguestauth": {
+        "description": "Get a one-time WebSocket auth token for guest (anonymous) users",
+        "method": "POST",
+        "requiresAuth": false,
+        "params": {
+          "dowhat": "getguestauth"
+        },
+        "responseFields": [
+          "success",
+          "token",
+          "userid",
+          "name",
+          "is_guest"
+        ],
+        "notes": "Guest users get a guest_{random} userid and limited capabilities (no chat, no host actions)."
+      },
+      "createroom": {
+        "description": "Create a new watch room",
+        "method": "POST",
+        "requiresAuth": true,
+        "params": {
+          "dowhat": "createroom",
+          "nama": "string (required, max 100 chars)",
+          "description": "string (optional)",
+          "privacy": "public | private",
+          "host_mode": "anyone | approved | hostonly",
+          "password": "string (optional, for private rooms)"
+        },
+        "responseFields": [
+          "success",
+          "room"
+        ],
+        "roomFields": [
+          "id",
+          "hash",
+          "nama",
+          "description",
+          "privacy",
+          "host_mode",
+          "ownerid",
+          "owner_name"
+        ]
+      },
+      "joinroom": {
+        "description": "Join an existing room by hash (handles password check for private rooms)",
+        "method": "POST",
+        "requiresAuth": true,
+        "params": {
+          "dowhat": "joinroom",
+          "hash": "string",
+          "password": "string (required for private rooms)"
+        },
+        "responseFields": [
+          "success",
+          "room"
+        ],
+        "errorValues": [
+          "Room not found",
+          "Password required",
+          "Incorrect password"
+        ]
+      },
+      "leaveroom": {
+        "description": "Leave a room (sets membership to inactive)",
+        "method": "POST",
+        "requiresAuth": true,
+        "params": {
+          "dowhat": "leaveroom",
+          "hash": "string"
+        },
+        "responseFields": [
+          "success"
+        ]
+      },
+      "deleteroom": {
+        "description": "Delete a room and all its member records (owner only)",
+        "method": "POST",
+        "requiresAuth": true,
+        "params": {
+          "dowhat": "deleteroom",
+          "hash": "string"
+        },
+        "responseFields": [
+          "success"
+        ]
+      },
+      "updateroom": {
+        "description": "Update room settings (owner only)",
+        "method": "POST",
+        "requiresAuth": true,
+        "params": {
+          "dowhat": "updateroom",
+          "hash": "string",
+          "nama": "string (required, max 100 chars)",
+          "description": "string",
+          "privacy": "public | private",
+          "host_mode": "anyone | approved | hostonly",
+          "password": "string (optional)"
+        },
+        "responseFields": [
+          "success",
+          "room"
+        ]
+      },
+      "updatemember": {
+        "description": "Update a member's role (owner or mod only)",
+        "method": "POST",
+        "requiresAuth": true,
+        "params": {
+          "dowhat": "updatemember",
+          "hash": "string",
+          "target_userid": "number",
+          "field": "ishost | ismod | ismember | ismuted | isbanned",
+          "value": "yes | no"
+        },
+        "responseFields": [
+          "success"
+        ]
+      },
+      "getroom": {
+        "description": "Get full room info with member list and current user's membership",
+        "method": "POST",
+        "requiresAuth": true,
+        "params": {
+          "dowhat": "getroom",
+          "hash": "string"
+        },
+        "responseFields": [
+          "success",
+          "room",
+          "members",
+          "my_membership"
+        ]
+      },
+      "togglefavorite": {
+        "description": "Toggle favorite status for a room",
+        "method": "POST",
+        "requiresAuth": true,
+        "params": {
+          "dowhat": "togglefavorite",
+          "hash": "string"
+        },
+        "responseFields": [
+          "success",
+          "isfavorite"
+        ]
+      }
+    },
+    "hostModes": {
+      "anyone": "Anyone can control playback — no restrictions",
+      "hostonly": "Anyone can become host, but only the active host controls playback",
+      "approved": "Only the owner and approved hosts/mods can control playback"
+    },
+    "memberRoles": {
+      "description": "Member flags stored in users_rooms_members table. Multiple flags can be set simultaneously.",
+      "flags": {
+        "ismember": "yes | no | pending — active membership status",
+        "ishost": "yes | no — approved host privileges",
+        "ismod": "yes | no — moderator privileges (can manage members)",
+        "isbanned": "yes | no — banned from room",
+        "ismuted": "yes | no — muted in chat",
+        "isfavorite": "yes | no — room is in user's favorites"
+      },
+      "hierarchy": "owner > mod > host > member"
+    },
+    "roomFields": {
+      "description": "Fields returned in room objects",
+      "fields": {
+        "id": "number — internal room ID",
+        "hash": "string — 12-char unique identifier used in URLs (/rooms/{hash})",
+        "nama": "string — room display name",
+        "description": "string — room description",
+        "privacy": "public | private",
+        "host_mode": "anyone | approved | hostonly",
+        "ownerid": "number — owner's user ID",
+        "owner_name": "string — owner's display name",
+        "member_count": "number — total members"
+      }
+    },
+    "videoQueueItem": {
+      "description": "Fields for each item in the video queue",
+      "fields": {
+        "video_id": "string — YouTube video ID (11 chars)",
+        "title": "string — video title",
+        "added_by": "string — userid of person who queued it",
+        "added_by_name": "string — display name of person who queued it"
+      }
+    },
+    "currentVideo": {
+      "description": "Fields for the currently playing video in room_state",
+      "fields": {
+        "video_id": "string — YouTube video ID",
+        "title": "string — video title",
+        "state": "playing | paused | idle",
+        "time": "number — last known seek position (seconds)",
+        "started_at": "number — unix timestamp when video started",
+        "queue_index": "number — index in the video_queue array"
+      }
+    },
+    "queueBehavior": {
+      "description": "Queue playback behavior",
+      "looping": true,
+      "notes": "When the last video in the queue ends, playback loops back to the first video (index 0). The queue only goes idle if it's completely empty."
+    },
+    "syncState": {
+      "description": "Client-side sync state between viewers and the active host",
+      "defaultState": "synced",
+      "ui": {
+        "synced": "✅ Synced — green indicator, viewer follows host's pause/play/scrub commands",
+        "unsynced": "🔄 Sync — clickable button, viewer has manually interacted and is out of sync"
+      },
+      "unsyncTriggers": [
+        "viewer manually pauses",
+        "viewer manually plays",
+        "viewer scrubs to different position"
+      ],
+      "resyncMethod": "Click 🔄 Sync → sends request_sync → host responds with current time/state → viewer seeks and matches",
+      "notes": "Active host never sees sync button. All non-active-host users see it. New joiners start as synced. Host commands (playback_control) are only applied to synced viewers."
+    },
+    "guestAccess": {
+      "description": "Guest (anonymous) viewer capabilities and restrictions",
+      "canDo": [
+        "join public rooms",
+        "watch video",
+        "see chat",
+        "sync with host"
+      ],
+      "cannotDo": [
+        "chat",
+        "whisper",
+        "queue videos",
+        "control playback",
+        "join private rooms",
+        "manage members"
+      ],
+      "hostBehavior": "Guests can never initiate host actions. If a guest becomes the active host (server fallback), they can pause/play/scrub the current video but cannot queue new videos.",
+      "contextMenu": "No right-click context menu for guests",
+      "chatUI": "Chat input replaced with 🔒 Sign in to chat (clickable to open login modal)",
+      "notes": "Guest userids start with 'guest_' prefix. Backend rejects set_user_role and kick_user for guest targets."
+    },
+    "routes": {
+      "roomsList": "/rooms",
+      "roomView": "/rooms/{hash}"
     }
   }
 }

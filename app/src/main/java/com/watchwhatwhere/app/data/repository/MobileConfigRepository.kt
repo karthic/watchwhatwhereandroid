@@ -5,9 +5,12 @@ import android.util.Log
 import com.watchwhatwhere.app.data.api.MobileConfigApi
 import com.watchwhatwhere.app.data.model.MobileConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
@@ -15,8 +18,8 @@ import javax.inject.Singleton
 
 /**
  * Repository for fetching and caching the remote mobile config.
- * - Fetches at most once per day (24 hours)
- * - Caches in SharedPreferences (small payload, survives cache clears)
+ * - loadLocal(): last fetched copy (SharedPreferences) or the bundled asset, instantly
+ * - refresh(): the live https://watchwhatwhere.com/mobileconfig.json, on every start
  * - Falls back to cached config on network failure
  * - Exposes a StateFlow<MobileConfig> for reactive access
  */
@@ -43,36 +46,36 @@ class MobileConfigRepository @Inject constructor(
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
     /**
-     * Initialize the config: load from cache first for instant startup,
-     * then always fetch fresh from the network to stay current.
-     * Should be called once at app startup.
+     * Load the config from disk (last fetched copy, or the bundled default) without touching
+     * the network, so startup never waits for it. Safe to call more than once.
      */
-    suspend fun initialize() {
-        _isLoading.value = true
-        // Load cached config immediately so the app can start
+    suspend fun loadLocal() = withContext(Dispatchers.IO) {
+        if (_config.value != null) return@withContext
         loadFromCache()
-        // If no cached config, load the bundled default from assets
-        if (_config.value == null) {
-            loadBundledDefault()
+        if (_config.value == null) loadBundledDefault()
+    }
+
+    /** Fetch the live config from the server (on every start; it's small and cached by Cloudflare). */
+    suspend fun refresh(): Result<MobileConfig> {
+        _isLoading.value = true
+        try {
+            return fetchFromNetwork()
+        } finally {
+            _isLoading.value = false
         }
-        // Always fetch fresh config from network
-        fetchFromNetwork()
-        _isLoading.value = false
     }
 
     /**
      * Force a refresh from the network, regardless of cache age.
      */
-    suspend fun forceRefresh(): Result<MobileConfig> {
-        return fetchFromNetwork()
-    }
+    suspend fun forceRefresh(): Result<MobileConfig> = refresh()
 
     /**
      * Fetch config from the network and cache it.
      */
-    private suspend fun fetchFromNetwork(): Result<MobileConfig> {
-        return try {
-            val config = api.getConfig()
+    private suspend fun fetchFromNetwork(): Result<MobileConfig> = withContext(Dispatchers.IO) {
+        try {
+            val config = sanitize(api.getConfig())
             // Cache the raw JSON
             val configJson = json.encodeToString(config)
             prefs.edit()
@@ -98,7 +101,7 @@ class MobileConfigRepository @Inject constructor(
     private fun loadFromCache() {
         val cachedJson = prefs.getString(KEY_CONFIG_JSON, null) ?: return
         try {
-            val config = json.decodeFromString<MobileConfig>(cachedJson)
+            val config = sanitize(json.decodeFromString<MobileConfig>(cachedJson))
             _config.value = config
             Log.d(TAG, "Config loaded from cache: v${config.app.version}")
         } catch (e: Exception) {
@@ -114,7 +117,7 @@ class MobileConfigRepository @Inject constructor(
     private fun loadBundledDefault() {
         try {
             val assetJson = context.assets.open("mobileconfig.json").bufferedReader().use { it.readText() }
-            val config = json.decodeFromString<MobileConfig>(assetJson)
+            val config = sanitize(json.decodeFromString<MobileConfig>(assetJson))
             _config.value = config
             Log.d(TAG, "Config loaded from bundled asset: v${config.app.version}")
         } catch (e: Exception) {
@@ -124,13 +127,13 @@ class MobileConfigRepository @Inject constructor(
     }
 
     /**
-     * Compare two semver-style version strings (e.g. "1.0.0" vs "1.2.0").
-     * Returns true if [current] is less than [minimum].
+     * Compare two version names ("1.0.6" vs "1.1.0"). Returns true if [current] is lower than
+     * [minimum]. Suffixes such as "-debug" are ignored.
      */
     fun isUpdateRequired(current: String, minimum: String): Boolean {
-        val currentParts = current.split(".").map { it.toIntOrNull() ?: 0 }
-        val minimumParts = minimum.split(".").map { it.toIntOrNull() ?: 0 }
-
+        fun parts(v: String) = v.substringBefore('-').split(".").map { p -> p.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
+        val currentParts = parts(current)
+        val minimumParts = parts(minimum)
         val maxLen = maxOf(currentParts.size, minimumParts.size)
         for (i in 0 until maxLen) {
             val c = currentParts.getOrElse(i) { 0 }
@@ -142,15 +145,20 @@ class MobileConfigRepository @Inject constructor(
     }
 
     /**
+     * Adjust a config for the app: the "Adult" genre is never offered (Google Play policy
+     * on sexual content), whatever the server's list says.
+     */
+    private fun sanitize(config: MobileConfig): MobileConfig =
+        config.copy(content = config.content.copy(genres = config.content.genres.filterNot { it.equals("Adult", ignoreCase = true) }))
+
+    /**
      * Get the store URL to open for updates.
-     * Falls back to izonewe.com if no store URL is configured.
+     * Falls back to the Play Store listing if the config has no store URL.
      */
     fun getUpdateUrl(): String {
-        val config = _config.value ?: return "https://izonewe.com"
+        val config = _config.value ?: return "https://play.google.com/store/apps/details?id=com.watchwhatwhere.app"
         return config.app.playStoreUrl.ifBlank {
-            config.app.appStoreUrl.ifBlank {
-                "https://izonewe.com"
-            }
+            "https://play.google.com/store/apps/details?id=com.watchwhatwhere.app"
         }
     }
 }

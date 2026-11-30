@@ -1,27 +1,45 @@
 package com.watchwhatwhere.app.ui.navigation
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -30,14 +48,24 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.watchwhatwhere.app.BuildConfig
-import com.watchwhatwhere.app.MainActivity
 import com.watchwhatwhere.app.data.model.AuthState
-import android.net.Uri
-import com.watchwhatwhere.app.data.model.UserInfo
+import com.watchwhatwhere.app.data.net.ConnectivityObserver
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
-import com.watchwhatwhere.app.data.repository.PrefetchManager
-import com.watchwhatwhere.app.ui.screens.*
+import com.watchwhatwhere.app.ui.SiteLinks
+import com.watchwhatwhere.app.ui.openWebPage
+import com.watchwhatwhere.app.ui.screens.AccountScreen
+import com.watchwhatwhere.app.ui.screens.ArtistScreen
+import com.watchwhatwhere.app.ui.screens.BrowseScreen
+import com.watchwhatwhere.app.ui.screens.ForceUpdateScreen
+import com.watchwhatwhere.app.ui.screens.HomeScreen
+import com.watchwhatwhere.app.ui.screens.ListsScreen
+import com.watchwhatwhere.app.ui.screens.LoginScreen
+import com.watchwhatwhere.app.ui.screens.ProductionCompanyScreen
+import com.watchwhatwhere.app.ui.screens.ProviderPrefsScreen
+import com.watchwhatwhere.app.ui.screens.ProvidersScreen
+import com.watchwhatwhere.app.ui.screens.SearchScreen
+import com.watchwhatwhere.app.ui.screens.TitleDetailScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,575 +74,298 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 sealed class Screen(val route: String) {
-    object Splash : Screen("splash")
     object Home : Screen("home")
-    object ForceUpdate : Screen("force_update")
     object Browse : Screen("browse/{type}") {
-        fun createRoute(type: String) = "browse/$type"
+        fun createRoute(type: String) = "browse/${Uri.encode(type)}"
     }
     object Search : Screen("search")
     object TitleDetail : Screen("title/{titleId}") {
         fun createRoute(titleId: Long) = "title/$titleId"
-        const val BASE_ROUTE = "title/"
     }
     object Artist : Screen("artist/{artistId}") {
         fun createRoute(artistId: Long) = "artist/$artistId"
-        const val BASE_ROUTE = "artist/"
     }
     object Login : Screen("login")
     object Lists : Screen("lists")
     object Account : Screen("account")
-    object ProdCompany : Screen("prodcompany/{companyId}/{companyName}") {
-        fun createRoute(companyId: Long, companyName: String) = "prodcompany/$companyId/${Uri.encode(companyName)}"
+    /** The company name is optional (some links have none): a query argument. */
+    object ProdCompany : Screen("prodcompany/{companyId}?name={name}") {
+        fun createRoute(companyId: Long, companyName: String) = "prodcompany/$companyId?name=${Uri.encode(companyName)}"
     }
     object ProviderPrefs : Screen("provider_prefs")
     object Providers : Screen("providers")
-    object Contact : Screen("contact")
 }
 
-/**
- * Tabs for the bottom navigation bar.
- */
-private sealed class BottomTab(
+private data class Tab(
     val route: String,
     val label: String,
-    val icon: ImageVector
-) {
-    object Home : BottomTab(Screen.Home.route, "Home", Icons.Default.Home)
-    object Providers : BottomTab(Screen.Providers.route, "Providers", Icons.Default.Tv)
-    object LoginSignup : BottomTab(Screen.Login.route, "Login / Signup", Icons.Default.PersonAdd)
-    object Lists : BottomTab(Screen.Lists.route, "Lists", Icons.AutoMirrored.Filled.PlaylistPlay)
-    object Account : BottomTab(Screen.Account.route, "Account", Icons.Default.AccountCircle)
-    object Disconnected : BottomTab("disconnected", "Disconnected", Icons.Default.WifiOff)
-}
+    val icon: ImageVector,
+    val selectedIcon: ImageVector
+)
+
+private val HomeTab = Tab(Screen.Home.route, "Home", Icons.Outlined.Home, Icons.Filled.Home)
+private val ProvidersTab = Tab(Screen.Providers.route, "Providers", Icons.Outlined.Tv, Icons.Filled.Tv)
+private val ListsTab = Tab(Screen.Lists.route, "Lists", Icons.AutoMirrored.Filled.PlaylistPlay, Icons.AutoMirrored.Filled.PlaylistPlay)
+private val AccountTab = Tab(Screen.Account.route, "Account", Icons.Outlined.AccountCircle, Icons.Filled.AccountCircle)
+private val SignInTab = Tab(Screen.Login.route, "Sign in", Icons.AutoMirrored.Filled.Login, Icons.AutoMirrored.Filled.Login)
 
 /**
- * ViewModel that handles mobile config initialization, version checking, and auth state.
+ * App-wide state: config, forced updates, sign-in and connectivity. Created with the activity,
+ * so startup also runs when Android restores the app after killing it in the background.
  */
 @HiltViewModel
 class AppNavigationViewModel @Inject constructor(
     private val configRepository: MobileConfigRepository,
     private val authRepository: AuthRepository,
-    val prefetchManager: PrefetchManager,
-    val api: com.watchwhatwhere.app.data.api.WatchWhatWhereApi
+    connectivity: ConnectivityObserver
 ) : ViewModel() {
-    
-    sealed class StartupResult {
-        object Loading : StartupResult()
-        object Proceed : StartupResult()
-        data class ForceUpdate(val updateUrl: String) : StartupResult()
-    }
-    
-    private val _startupResult = MutableStateFlow<StartupResult>(StartupResult.Loading)
-    val startupResult: StateFlow<StartupResult> = _startupResult.asStateFlow()
-    
-    val prefetchStatus = prefetchManager.status
-    
+
     val authState: StateFlow<AuthState> = authRepository.authState
-    
-    fun initializeConfig() {
+    val isOnline: StateFlow<Boolean> = connectivity.isOnline
+
+    private val _forceUpdateUrl = MutableStateFlow<String?>(null)
+    /** Non-null when this version is below the server's minVersion: the app must be updated. */
+    val forceUpdateUrl: StateFlow<String?> = _forceUpdateUrl.asStateFlow()
+
+    init {
         viewModelScope.launch {
-            configRepository.initialize()
-            
-            val config = configRepository.config.value
-            if (config != null && configRepository.isUpdateRequired(
-                    current = BuildConfig.VERSION_NAME,
-                    minimum = config.app.minVersion
-                )) {
-                _startupResult.value = StartupResult.ForceUpdate(
-                    updateUrl = configRepository.getUpdateUrl()
-                )
+            configRepository.loadLocal()
+            checkMinVersion()
+            launch { authRepository.checkSession() }
+            configRepository.refresh()
+            checkMinVersion()
+        }
+    }
+
+    private fun checkMinVersion() {
+        val config = configRepository.config.value ?: return
+        _forceUpdateUrl.value =
+            if (configRepository.isUpdateRequired(BuildConfig.VERSION_NAME, config.app.minVersion)) {
+                configRepository.getUpdateUrl()
             } else {
-                // Check auth session after config is loaded
-                authRepository.checkSession()
-                _startupResult.value = StartupResult.Proceed
+                null
             }
-        }
     }
-    
-    fun refreshAuthState() {
-        viewModelScope.launch {
-            authRepository.checkSession()
-        }
-    }
-    
-    /**
-     * Login with Google using the ID token from the native Sign-In SDK.
-     * Sends provider=google + accesstoken to the server.
-     */
-    fun loginWithGoogle(idToken: String) {
-        viewModelScope.launch {
-            authRepository.loginWithProvider(
-                mapOf(
-                    "provider" to "google",
-                    "accesstoken" to idToken
-                )
-            )
-        }
-    }
-    
-    fun logout() {
-        authRepository.logout()
-    }
-    
-    /** Generate PKCE code_verifier and code_challenge for OAuth */
-    fun generatePkce() = authRepository.generatePkce()
-    
-    /**
-     * Handle OAuth auth code from the WebView.
-     * Exchanges the code with the provider's token endpoint (using PKCE),
-     * then sends the access token to our server via loginWithProvider.
-     */
-    fun handleOAuthCode(
-        code: String,
-        provider: String,
-        codeVerifier: String?,
-        clientId: String,
-        redirectUri: String,
-        tokenEndpoint: String
-    ) {
-        viewModelScope.launch {
-            authRepository.handleOAuthCode(code, provider, codeVerifier, clientId, redirectUri, tokenEndpoint)
-        }
-    }
-    
-    /**
-     * Handle OAuth redirect for non-PKCE providers.
-     * Relays the full redirect URL via OkHttp.
-     */
-    fun handleOAuthRedirect(redirectUrl: String) {
-        viewModelScope.launch {
-            authRepository.handleOAuthRedirect(redirectUrl)
-        }
-    }
-    
-    /**
-     * Handle Facebook access token from implicit flow.
-     * Fetches user info from Graph API and sends to server.
-     */
-    fun handleFacebookToken(accessToken: String) {
-        viewModelScope.launch {
-            authRepository.handleFacebookToken(accessToken)
-        }
-    }
-    
-    fun checkForUpdates() {
-        viewModelScope.launch {
-            configRepository.forceRefresh()
-        }
-    }
-    
-    /** Reactive config flow — composables should collectAsState() */
-    val configFlow = configRepository.config
-}
 
-/**
- * Trim the back stack to at most [maxSize] entries.
- * Removes the oldest entries (just above Home) when the limit is exceeded.
- */
-private const val MAX_BACK_STACK_SIZE = 20
-
-private fun NavHostController.trimBackStack() {
-    val entries = currentBackStack.value
-    if (entries.size > MAX_BACK_STACK_SIZE) {
-        // Pop the entry just above the start destination to trim from the bottom
-        val homeRoute = graph.startDestinationRoute ?: return
-        popBackStack(homeRoute, inclusive = false)
+    fun logout(done: () -> Unit) {
+        viewModelScope.launch {
+            authRepository.logout()
+            done()
+        }
     }
 }
 
-/**
- * Navigate to a title detail screen, always pushing onto the stack.
- */
-fun NavHostController.navigateToTitle(titleId: Long) {
-    navigate(Screen.TitleDetail.createRoute(titleId))
-    trimBackStack()
-}
+fun NavHostController.navigateToTitle(titleId: Long) = navigate(Screen.TitleDetail.createRoute(titleId))
 
-/**
- * Navigate to an artist screen, always pushing onto the stack.
- */
-fun NavHostController.navigateToArtist(artistId: Long) {
-    navigate(Screen.Artist.createRoute(artistId))
-    trimBackStack()
+fun NavHostController.navigateToArtist(artistId: Long) = navigate(Screen.Artist.createRoute(artistId))
+
+/** Switch bottom-bar tabs the standard way: one copy of each tab, its state kept. */
+private fun NavHostController.navigateToTab(route: String) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
 }
 
 @Composable
 fun AppNavigation(
     navController: NavHostController = rememberNavController(),
-    viewModel: AppNavigationViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+    viewModel: AppNavigationViewModel = hiltViewModel()
 ) {
-    val authState by viewModel.authState.collectAsState()
-    val config by viewModel.configFlow.collectAsState()
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
-    
-    // Network connectivity check
     val context = LocalContext.current
-    val isOnline = remember { mutableStateOf(true) }
-    var showNetworkDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val network = cm.activeNetwork
-            val caps = network?.let { cm.getNetworkCapabilities(it) }
-            isOnline.value = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-            kotlinx.coroutines.delay(3000L) // Check every 3 seconds
-        }
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val forceUpdateUrl by viewModel.forceUpdateUrl.collectAsStateWithLifecycle()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = backStackEntry?.destination
+
+    forceUpdateUrl?.let { url ->
+        ForceUpdateScreen(updateUrl = url)
+        return
     }
-    
-    // When auth state changes to Authenticated while on the login screen, go home
-    LaunchedEffect(authState, currentRoute) {
-        if (authState is AuthState.Authenticated && currentRoute == Screen.Login.route) {
+
+    // Signed in while on the sign-in screen: go to the account tab's place in the bar.
+    LaunchedEffect(authState, currentDestination?.route) {
+        if (authState is AuthState.Authenticated && currentDestination?.route == Screen.Login.route) {
             navController.navigate(Screen.Home.route) {
                 popUpTo(Screen.Login.route) { inclusive = true }
             }
         }
     }
-    
-    // Always show bottom bar except on splash and force update
-    val showBottomBar = currentRoute != null &&
-        currentRoute != Screen.Splash.route &&
-        currentRoute != Screen.ForceUpdate.route
-    
-    // Determine tabs based on auth state and network
-    val tabs: List<BottomTab> = if (!isOnline.value) {
-        listOf(BottomTab.Home, BottomTab.Disconnected)
-    } else when (authState) {
-        is AuthState.Authenticated -> listOf(BottomTab.Home, BottomTab.Providers, BottomTab.Lists, BottomTab.Account)
-        else -> listOf(BottomTab.Home, BottomTab.Providers, BottomTab.LoginSignup)
-    }
-    
+
+    val signedIn = authState is AuthState.Authenticated
+    val tabs = if (signedIn) listOf(HomeTab, ProvidersTab, ListsTab, AccountTab) else listOf(HomeTab, ProvidersTab, SignInTab)
+
+    // Each screen handles the status bar itself (top app bars, backdrops drawn behind it); the
+    // Scaffold only reserves room for the bottom bar.
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            if (showBottomBar) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 0.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        tabs.forEach { tab ->
-                            val selected = currentRoute == tab.route
-                            IconButton(
-                                onClick = {
-                                    if (tab is BottomTab.Disconnected) {
-                                        showNetworkDialog = true
-                                        return@IconButton
-                                    }
-                                    navController.navigate(tab.route) {
-                                        popUpTo(Screen.Home.route) {
-                                            saveState = false
-                                            inclusive = (tab.route == Screen.Home.route)
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = false
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.label,
-                                    modifier = Modifier.size(32.dp),
-                                    tint = if (selected)
-                                        MaterialTheme.colorScheme.primary
-                                    else
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
+            NavigationBar {
+                tabs.forEach { tab ->
+                    val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = { navController.navigateToTab(tab.route) },
+                        icon = { Icon(if (selected) tab.selectedIcon else tab.icon, contentDescription = null) },
+                        label = { Text(tab.label) }
+                    )
                 }
             }
         }
-    ) { scaffoldPadding ->
-        // Network Status Dialog
-        if (showNetworkDialog) {
-            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val activeNetwork = cm.activeNetwork
-            val caps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
-            val hasWifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
-            val hasCellular = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true
-            val hasInternet = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-            
-            AlertDialog(
-                onDismissRequest = { showNetworkDialog = false },
-                icon = {
-                    Icon(
-                        Icons.Default.WifiOff,
-                        contentDescription = null,
-                        modifier = Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                },
-                title = { Text("No Internet Connection") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "You're currently offline. Some features are unavailable:",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            "\u2022 Browsing and searching\n\u2022 Playing trailers\n\u2022 Writing reviews\n\u2022 Rating and tagging titles\n\u2022 Managing lists",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            "Titles you've viewed before are available from cache.",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text("Network Status", style = MaterialTheme.typography.labelMedium)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text("Active Network: ${if (activeNetwork != null) "Detected" else "None"}", style = MaterialTheme.typography.bodySmall)
-                                Text("WiFi: ${if (hasWifi) "Connected" else "Not connected"}", style = MaterialTheme.typography.bodySmall)
-                                Text("Cellular: ${if (hasCellular) "Connected" else "Not connected"}", style = MaterialTheme.typography.bodySmall)
-                                Text("Internet: ${if (hasInternet) "Available" else "Unavailable"}", style = MaterialTheme.typography.bodySmall)
-                            }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+        ) {
+            AnimatedVisibility(visible = !isOnline) {
+                Text(
+                    text = "You're offline. Showing pages saved on this phone.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .statusBarsPadding()
+                        .padding(vertical = 6.dp, horizontal = 16.dp)
+                )
+            }
+            AppNavHost(
+                // With the offline banner showing, it already covers the status bar.
+                modifier = if (isOnline) Modifier else Modifier.consumeWindowInsets(WindowInsets.statusBars),
+                navController = navController,
+                authState = authState,
+                onLogout = {
+                    viewModel.logout {
+                        navController.navigate(Screen.Home.route) {
+                            popUpTo(0) { inclusive = true }
                         }
                     }
                 },
-                confirmButton = {
-                    TextButton(onClick = { showNetworkDialog = false }) {
-                        Text("OK")
-                    }
-                }
+                openWeb = { context.openWebPage(it) }
             )
         }
-        NavHost(
-            navController = navController,
-            startDestination = Screen.Splash.route,
-            modifier = Modifier.padding(scaffoldPadding)
-        ) {
-            composable(Screen.Splash.route) {
-                val startupResult by viewModel.startupResult.collectAsState()
-                
-                SplashScreen(
-                    onAnimationComplete = {
-                        viewModel.initializeConfig()
-                    }
+    }
+}
+
+@Composable
+private fun AppNavHost(
+    modifier: Modifier,
+    navController: NavHostController,
+    authState: AuthState,
+    onLogout: () -> Unit,
+    openWeb: (String) -> Unit
+) {
+    NavHost(navController = navController, startDestination = Screen.Home.route, modifier = modifier) {
+        composable(Screen.Home.route) {
+            HomeScreen(
+                onTitleClick = { navController.navigateToTitle(it) },
+                onBrowseClick = { type -> navController.navigate(Screen.Browse.createRoute(type)) },
+                onSearchClick = { navController.navigate(Screen.Search.route) }
+            )
+        }
+
+        composable(Screen.Login.route) {
+            LoginScreen()
+        }
+
+        composable(Screen.Providers.route) {
+            ProvidersScreen(onTitleClick = { navController.navigateToTitle(it) })
+        }
+
+        composable(Screen.Lists.route) {
+            if (authState is AuthState.Authenticated) {
+                ListsScreen(onTitleClick = { navController.navigateToTitle(it) })
+            } else {
+                LaunchedEffect(Unit) { navController.navigateToTab(Screen.Login.route) }
+            }
+        }
+
+        composable(Screen.Account.route) {
+            val user = (authState as? AuthState.Authenticated)
+            if (user != null) {
+                AccountScreen(
+                    userInfo = user.user,
+                    offline = user.offline,
+                    onLogout = onLogout,
+                    onProviderPrefsClick = { navController.navigate(Screen.ProviderPrefs.route) },
+                    onRequestDeletion = { openWeb(SiteLinks.requestDeletion) },
+                    onHelp = { openWeb(SiteLinks.contact) },
+                    onPrivacy = { openWeb(SiteLinks.privacy) },
+                    onTerms = { openWeb(SiteLinks.terms) }
                 )
-                
-                when (val result = startupResult) {
-                    is AppNavigationViewModel.StartupResult.Loading -> { /* still loading */ }
-                    is AppNavigationViewModel.StartupResult.Proceed -> {
-                        navController.navigate(Screen.Home.route) {
-                            popUpTo(Screen.Splash.route) { inclusive = true }
-                        }
-                    }
-                    is AppNavigationViewModel.StartupResult.ForceUpdate -> {
-                        navController.navigate(Screen.ForceUpdate.route) {
-                            popUpTo(Screen.Splash.route) { inclusive = true }
-                        }
-                    }
-                }
+            } else {
+                LaunchedEffect(Unit) { navController.navigateToTab(Screen.Login.route) }
             }
-            
-            composable(Screen.ForceUpdate.route) {
-                val config by viewModel.startupResult.collectAsState()
-                val updateUrl = (config as? AppNavigationViewModel.StartupResult.ForceUpdate)?.updateUrl
-                    ?: "https://izonewe.com"
-                ForceUpdateScreen(updateUrl = updateUrl)
-            }
-            
-            composable(Screen.Home.route) {
-                HomeScreen(
-                    onTitleClick = { titleId ->
-                        navController.navigateToTitle(titleId)
-                    },
-                    onBrowseClick = { type ->
-                        navController.navigate(Screen.Browse.createRoute(type))
-                    },
-                    onSearchClick = {
-                        navController.navigate(Screen.Search.route)
-                    }
-                )
-            }
-            
-            composable(Screen.Login.route) {
-                val prefetchStatus by viewModel.prefetchStatus.collectAsState()
-                LoginScreen(
-                    authConfig = config?.auth ?: com.watchwhatwhere.app.data.model.AuthConfig(),
-                    baseUrl = config?.app?.baseUrl ?: "https://watchwhatwhere.com",
-                    appVersion = "${BuildConfig.VERSION_CODE} (${BuildConfig.VERSION_NAME})",
-                    onLoginComplete = {
-                        viewModel.refreshAuthState()
-                        navController.navigate(Screen.Home.route) {
-                            popUpTo(Screen.Login.route) { inclusive = true }
-                        }
-                    },
-                    onCheckSession = {
-                        viewModel.refreshAuthState()
-                    },
-                    onGoogleToken = { idToken ->
-                        viewModel.loginWithGoogle(idToken)
-                    },
-                    onOAuthCode = { code, provider, codeVerifier, clientId, redirectUri, tokenEndpoint ->
-                        viewModel.handleOAuthCode(code, provider, codeVerifier, clientId, redirectUri, tokenEndpoint)
-                    },
-                    onOAuthRedirect = { redirectUrl ->
-                        viewModel.handleOAuthRedirect(redirectUrl)
-                    },
-                    onFacebookToken = { accessToken ->
-                        viewModel.handleFacebookToken(accessToken)
-                    },
-                    generatePkce = { viewModel.generatePkce() },
-                    onCheckForUpdates = { viewModel.checkForUpdates() },
-                    prefetchStatusText = prefetchStatus.progress.ifEmpty { null },
-                    onContactClick = { navController.navigate(Screen.Contact.route) }
-                )
-            }
-            
-            composable(Screen.Providers.route) {
-                ProvidersScreen(
-                    onTitleClick = { titleId -> navController.navigateToTitle(titleId) }
-                )
-            }
-            
-            composable(Screen.Contact.route) {
-                val user = (authState as? AuthState.Authenticated)?.user
-                ContactScreen(
-                    onBack = { navController.popBackStack() },
-                    api = viewModel.api,
-                    prefillName = user?.name ?: "",
-                    prefillEmail = user?.email ?: ""
-                )
-            }
-            
-            composable(Screen.Lists.route) {
-                ListsScreen(
-                    onTitleClick = { titleId -> navController.navigateToTitle(titleId) }
-                )
-            }
-            
-            composable(Screen.Account.route) {
-                val user = (authState as? AuthState.Authenticated)?.user
-                val prefetchStatus by viewModel.prefetchStatus.collectAsState()
-                if (user != null) {
-                    AccountScreen(
-                        userInfo = user,
-                        onLogout = {
-                            viewModel.logout()
-                            navController.navigate(Screen.Home.route) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        },
-                        onCheckForUpdates = { viewModel.checkForUpdates() },
-                        prefetchStatusText = prefetchStatus.progress,
-                        onProviderPrefsClick = {
-                            navController.navigate(Screen.ProviderPrefs.route)
-                        },
-                        onContactClick = {
-                            navController.navigate(Screen.Contact.route)
-                        }
-                    )
-                } else {
-                    // If somehow we got here without auth, redirect to login
-                    LaunchedEffect(Unit) {
-                        navController.navigate(Screen.Login.route) {
-                            popUpTo(Screen.Account.route) { inclusive = true }
-                        }
-                    }
-                }
-            }
-            
-            composable(
-                route = Screen.Browse.route,
-                arguments = listOf(navArgument("type") { type = NavType.StringType })
-            ) { backStackEntry ->
-                val type = backStackEntry.arguments?.getString("type") ?: "movie"
-                BrowseScreen(
-                    type = type,
-                    onTitleClick = { titleId ->
-                        navController.navigateToTitle(titleId)
-                    },
-                    onBackClick = { navController.popBackStack() }
-                )
-            }
-            
-            composable(Screen.Search.route) {
-                SearchScreen(
-                    onTitleClick = { titleId ->
-                        navController.navigateToTitle(titleId)
-                    },
-                    onBackClick = { navController.popBackStack() }
-                )
-            }
-            
-            composable(
-                route = Screen.TitleDetail.route,
-                arguments = listOf(navArgument("titleId") { type = NavType.LongType })
-            ) { backStackEntry ->
-                val titleId = backStackEntry.arguments?.getLong("titleId") ?: 0L
-                TitleDetailScreen(
-                    titleId = titleId,
-                    onArtistClick = { artistId ->
-                        navController.navigateToArtist(artistId)
-                    },
-                    onTitleClick = { id ->
-                        navController.navigateToTitle(id)
-                    },
-                    onProdCompanyClick = { companyId, companyName ->
-                        navController.navigate(Screen.ProdCompany.createRoute(companyId, companyName)) {
-                            navController.trimBackStack()
-                        }
-                    },
-                    onBackClick = { navController.popBackStack() }
-                )
-            }
-            
-            composable(
-                route = Screen.Artist.route,
-                arguments = listOf(navArgument("artistId") { type = NavType.LongType })
-            ) { backStackEntry ->
-                val artistId = backStackEntry.arguments?.getLong("artistId") ?: 0L
-                ArtistScreen(
-                    artistId = artistId,
-                    onTitleClick = { titleId ->
-                        navController.navigateToTitle(titleId)
-                    },
-                    onBackClick = { navController.popBackStack() }
-                )
-            }
-            
-            composable(
-                route = Screen.ProdCompany.route,
-                arguments = listOf(
-                    navArgument("companyId") { type = NavType.LongType },
-                    navArgument("companyName") { type = NavType.StringType }
-                )
-            ) { backStackEntry ->
-                val companyId = backStackEntry.arguments?.getLong("companyId") ?: 0L
-                val companyName = Uri.decode(backStackEntry.arguments?.getString("companyName") ?: "")
-                ProductionCompanyScreen(
-                    companyId = companyId,
-                    companyName = companyName,
-                    onTitleClick = { titleId ->
-                        navController.navigateToTitle(titleId)
-                    },
-                    onBackClick = { navController.popBackStack() }
-                )
-            }
-            
-            composable(Screen.ProviderPrefs.route) {
-                ProviderPrefsScreen(
-                    onBackClick = { navController.popBackStack() }
-                )
-            }
+        }
+
+        composable(
+            route = Screen.Browse.route,
+            arguments = listOf(navArgument("type") { type = NavType.StringType })
+        ) { entry ->
+            BrowseScreen(
+                type = entry.arguments?.getString("type") ?: "movie",
+                onTitleClick = { navController.navigateToTitle(it) },
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(Screen.Search.route) {
+            SearchScreen(
+                onTitleClick = { navController.navigateToTitle(it) },
+                onArtistClick = { navController.navigateToArtist(it) },
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.TitleDetail.route,
+            arguments = listOf(navArgument("titleId") { type = NavType.LongType })
+        ) { entry ->
+            TitleDetailScreen(
+                titleId = entry.arguments?.getLong("titleId") ?: 0L,
+                onArtistClick = { navController.navigateToArtist(it) },
+                onTitleClick = { navController.navigateToTitle(it) },
+                onProdCompanyClick = { companyId, companyName ->
+                    navController.navigate(Screen.ProdCompany.createRoute(companyId, companyName))
+                },
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.Artist.route,
+            arguments = listOf(navArgument("artistId") { type = NavType.LongType })
+        ) { entry ->
+            ArtistScreen(
+                artistId = entry.arguments?.getLong("artistId") ?: 0L,
+                onTitleClick = { navController.navigateToTitle(it) },
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.ProdCompany.route,
+            arguments = listOf(
+                navArgument("companyId") { type = NavType.LongType },
+                navArgument("name") { type = NavType.StringType; defaultValue = "" }
+            )
+        ) { entry ->
+            // Navigation already decodes the argument; decoding again would break names with '%'.
+            ProductionCompanyScreen(
+                companyId = entry.arguments?.getLong("companyId") ?: 0L,
+                companyName = entry.arguments?.getString("name").orEmpty(),
+                onTitleClick = { navController.navigateToTitle(it) },
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(Screen.ProviderPrefs.route) {
+            ProviderPrefsScreen(onBackClick = { navController.popBackStack() })
         }
     }
 }

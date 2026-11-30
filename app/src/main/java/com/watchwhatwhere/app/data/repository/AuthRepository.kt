@@ -1,368 +1,305 @@
 package com.watchwhatwhere.app.data.repository
 
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
 import android.util.Log
-import android.webkit.CookieManager
+import com.watchwhatwhere.app.BuildConfig
 import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
 import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.LoginCheckResponse
-import com.watchwhatwhere.app.data.model.UserInfo
 import com.watchwhatwhere.app.data.model.ProviderPref
-import kotlinx.coroutines.Dispatchers
+import com.watchwhatwhere.app.data.model.SignInResult
+import com.watchwhatwhere.app.data.model.UserInfo
+import com.watchwhatwhere.app.di.ApplicationScope
+import com.watchwhatwhere.app.di.PersistentCookieJar
+import com.watchwhatwhere.app.di.SITE_BASE_URL
+import com.watchwhatwhere.app.di.SignOutHook
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import kotlinx.serialization.json.JsonPrimitive
+import retrofit2.HttpException
+import java.io.IOException
+import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Manages authentication state by checking the session cookie with the server.
- * The loginname cookie is set by the server during OAuth and persists forever.
+ * Sign-in state and the ways to sign in.
+ *
+ * The session is the website's own: the loginname (HttpOnly) cookie the server sets, kept in
+ * [PersistentCookieJar]. Two ways to get it, neither needing a provider SDK in the app:
+ *  - Google: Android's Credential Manager gives a Google ID token, which the server verifies
+ *    (POST getdata.php func=login provider=google accesstoken=<ID token>).
+ *  - Everything (Google fallback, Microsoft, Facebook, Discord): the website handoff. The app
+ *    opens https://watchwhatwhere.com/app-login in an Auth Tab / Custom Tab with a PKCE-style
+ *    challenge; the site signs the browser in with its normal web logins and redirects back to
+ *    <scheme>://auth with a one-time ticket, which only this app can redeem because only it
+ *    knows the verifier (server: inputs/app_auth_lib.php).
  */
 @Singleton
 class AuthRepository @Inject constructor(
     private val api: WatchWhatWhereApi,
-    private val okHttpClient: OkHttpClient,
-    private val configRepository: com.watchwhatwhere.app.data.repository.MobileConfigRepository
+    private val json: Json,
+    private val cookieJar: PersistentCookieJar,
+    private val signOutHooks: Set<@JvmSuppressWildcards SignOutHook>,
+    @ApplicationScope private val appScope: CoroutineScope,
+    @ApplicationContext context: Context
 ) {
     companion object {
         private const val TAG = "AuthRepository"
-        private val json = Json { ignoreUnknownKeys = true }
+        private const val PREFS = "auth"
+        private const val KEY_USER = "last_user"
+        private const val KEY_PENDING_VERIFIER = "pending_verifier"
+        private const val KEY_PENDING_STATE = "pending_state"
+        private const val KEY_PENDING_AT = "pending_at"
+        private const val PENDING_MAX_AGE_MS = 15 * 60 * 1000L
+        private val SESSION_COOKIES = setOf("loginname", "wwlogged")
+        const val APP_LOGIN_URL = "${SITE_BASE_URL}app-login"
     }
+
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val random = SecureRandom()
+    private val sessionMutex = Mutex()
 
     private val _authState = MutableStateFlow<AuthState>(AuthState.Unknown)
     val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
+    private val _signingIn = MutableStateFlow(false)
+    /** True while a sign-in is being completed (show a progress indicator). */
+    val signingIn: StateFlow<Boolean> = _signingIn.asStateFlow()
+
+    private val _signInResults = MutableSharedFlow<SignInResult>(extraBufferCapacity = 4)
+    /** Results of sign-ins that finish outside the login screen's own call (the handoff). */
+    val signInResults: SharedFlow<SignInResult> = _signInResults.asSharedFlow()
+
+    // ── Session ─────────────────────────────────────────────────────────────
+
     /**
-     * Check the current session by hitting the login endpoint.
-     * If a valid session cookie exists, the server returns myinfo.
-     * If no session, the server returns an empty body.
+     * Ask the server who is signed in. A network or server error keeps the current state (or
+     * the last known user, marked offline) instead of signing the user out.
      */
-    suspend fun checkSession() {
-        try {
-            // Debug: log cookies for the base URL
-            val baseUrl = configRepository.config.value?.app?.baseUrl ?: "https://watchwhatwhere.com"
-            val cookies = android.webkit.CookieManager.getInstance()
-                .getCookie(baseUrl) ?: "none"
-            Log.d(TAG, "checkSession — cookies: $cookies")
-            
-            val responseBody = api.checkSession()
-            val bodyString = responseBody.string()
-            
-            if (bodyString.isBlank()) {
-                _authState.value = AuthState.Unauthenticated
-                Log.d(TAG, "No session (empty response)")
-                return
-            }
-            
-            val response = json.decodeFromString<LoginCheckResponse>(bodyString)
-            val myInfo = response.myinfo
-            val userName = myInfo?.name ?: myInfo?.nama ?: myInfo?.loginname
-            if (myInfo != null && !userName.isNullOrBlank()) {
-                _authState.value = AuthState.Authenticated(
-                    UserInfo(
-                        name = userName,
-                        email = myInfo.email,
-                        picture = myInfo.picture,
-                        provider = myInfo.provider,
-                        providerPrefs = parseProviderPrefs(myInfo.providerprefs)
-                    )
-                )
-                Log.d(TAG, "Session valid: $userName")
+    suspend fun checkSession(): AuthState = sessionMutex.withLock {
+        val newState = try {
+            val body = api.checkSession().string()
+            val user = parseUser(body)
+            if (user != null) {
+                saveLastUser(user)
+                AuthState.Authenticated(user)
             } else {
-                _authState.value = AuthState.Unauthenticated
-                Log.d(TAG, "No valid session")
+                // The server says there is no session (expired or signed out elsewhere).
+                cookieJar.clear(SESSION_COOKIES)
+                clearLastUser()
+                AuthState.Unauthenticated
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Session check failed", e)
-            _authState.value = AuthState.Unauthenticated
-        }
-    }
-
-    /**
-     * Login with a provider by sending token/credentials to the server.
-     * The server validates the token, creates a session, and returns user info.
-     */
-    suspend fun loginWithProvider(fields: Map<String, String>): Result<Unit> {
-        return try {
-            val responseBody = api.loginWithProvider(fields = fields)
-            val bodyString = responseBody.string()
-            Log.d(TAG, "loginWithProvider response: $bodyString")
-            
-            if (bodyString.isBlank()) {
-                Log.e(TAG, "Login returned empty response")
-                return Result.failure(Exception("Login failed - empty response"))
-            }
-            
-            val response = json.decodeFromString<LoginCheckResponse>(bodyString)
-            val myInfo = response.myinfo
-            val userName = myInfo?.name ?: myInfo?.nama ?: myInfo?.loginname
-            if (myInfo != null && !userName.isNullOrBlank()) {
-                _authState.value = AuthState.Authenticated(
-                    UserInfo(
-                        name = userName,
-                        email = myInfo.email,
-                        picture = myInfo.picture,
-                        provider = myInfo.provider,
-                        providerPrefs = parseProviderPrefs(myInfo.providerprefs)
-                    )
-                )
-                Log.d(TAG, "Login success: $userName")
-                Result.success(Unit)
-            } else {
-                Log.e(TAG, "Login response missing user info")
-                Result.failure(Exception("Login failed - no user info returned"))
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "loginWithProvider failed", e)
-            Result.failure(e)
-        }
-    }
-
-    /**
-     * PKCE: generates code_verifier and code_challenge.
-     * Call this before building the auth URL and store the verifier 
-     * for later use during token exchange.
-     */
-    fun generatePkce(): Pair<String, String> {
-        val bytes = ByteArray(32)
-        java.security.SecureRandom().nextBytes(bytes)
-        val codeVerifier = android.util.Base64.encodeToString(
-            bytes, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
-        )
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(codeVerifier.toByteArray())
-        val codeChallenge = android.util.Base64.encodeToString(
-            digest, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
-        )
-        Log.d(TAG, "PKCE generated: verifier=${codeVerifier.take(8)}..., challenge=${codeChallenge.take(8)}...")
-        return Pair(codeVerifier, codeChallenge)
-    }
-
-    /**
-     * Handle OAuth auth code from the WebView.
-     * For Microsoft: exchanges the code with Microsoft's token endpoint using PKCE,
-     * then sends the access token to our server via loginWithProvider.
-     * For other providers: relays the full redirect URL to our server via OkHttp.
-     */
-    suspend fun handleOAuthCode(
-        code: String,
-        provider: String,
-        codeVerifier: String?,
-        clientId: String,
-        redirectUri: String,
-        tokenEndpoint: String
-    ): Result<Unit> {
-        return withContext(Dispatchers.IO) {
-            try {
-                // Exchange the auth code for an access token with the provider
-                Log.d(TAG, "Exchanging auth code with token endpoint: $tokenEndpoint")
-                
-                val formBody = okhttp3.FormBody.Builder()
-                    .add("client_id", clientId)
-                    .add("code", code)
-                    .add("redirect_uri", redirectUri)
-                    .add("grant_type", "authorization_code")
-                
-                if (codeVerifier != null) {
-                    formBody.add("code_verifier", codeVerifier)
-                }
-                
-                val request = Request.Builder()
-                    .url(tokenEndpoint)
-                    .header("Origin", redirectUri.trimEnd('/'))
-                    .post(formBody.build())
-                    .build()
-                    
-                val response = okHttpClient.newCall(request).execute()
-                val body = response.body?.string() ?: ""
-                Log.d(TAG, "Token exchange response (${response.code}): ${body.take(500)}")
-                
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(Exception("Token exchange failed: ${response.code} - $body"))
-                }
-                
-                // Parse tokens from the response
-                val tokenJson = json.parseToJsonElement(body)
-                val accessToken = tokenJson.jsonObject["access_token"]?.jsonPrimitive?.content
-                    ?: return@withContext Result.failure(Exception("No access_token in response"))
-                val idToken = tokenJson.jsonObject["id_token"]?.jsonPrimitive?.contentOrNull
-                
-                Log.d(TAG, "Got access token for provider=$provider, fetching user info")
-                
-                // Fetch user profile from the provider's API using the access token
-                val userInfoFields = mutableMapOf(
-                    "provider" to provider
-                )
-                
-                if (provider == "microsoft") {
-                    // Server expects ms_token, ms_id, ms_name, ms_email fields
-                    userInfoFields["ms_token"] = accessToken
-                    
-                    // Get user info from Microsoft Graph API
-                    val graphRequest = Request.Builder()
-                        .url("https://graph.microsoft.com/v1.0/me")
-                        .header("Authorization", "Bearer $accessToken")
-                        .get()
-                        .build()
-                    val graphResponse = okHttpClient.newCall(graphRequest).execute()
-                    val graphBody = graphResponse.body?.string() ?: ""
-                    Log.d(TAG, "Graph API response (${graphResponse.code}): $graphBody")
-                    
-                    if (graphResponse.isSuccessful && graphBody.isNotBlank()) {
-                        val graphJson = json.parseToJsonElement(graphBody)
-                        val msId = graphJson.jsonObject["id"]?.jsonPrimitive?.contentOrNull ?: ""
-                        val email = graphJson.jsonObject["mail"]?.jsonPrimitive?.contentOrNull
-                            ?: graphJson.jsonObject["userPrincipalName"]?.jsonPrimitive?.contentOrNull ?: ""
-                        val name = graphJson.jsonObject["displayName"]?.jsonPrimitive?.contentOrNull ?: ""
-                        userInfoFields["ms_id"] = msId
-                        userInfoFields["ms_email"] = email
-                        userInfoFields["ms_name"] = name
-                        Log.d(TAG, "Microsoft user: $name ($email) id=$msId")
-                    }
-                } else if (provider == "facebook") {
-                    // Server expects fb_token, fb_id, fb_name, fb_email, fb_picture fields
-                    userInfoFields["fb_token"] = accessToken
-                    
-                    // Get user info from Facebook Graph API
-                    val fbGraphRequest = Request.Builder()
-                        .url("https://graph.facebook.com/me?fields=id,name,email,picture.width(200)&access_token=$accessToken")
-                        .get()
-                        .build()
-                    val fbGraphResponse = okHttpClient.newCall(fbGraphRequest).execute()
-                    val fbGraphBody = fbGraphResponse.body?.string() ?: ""
-                    Log.d(TAG, "Facebook Graph API response (${fbGraphResponse.code}): $fbGraphBody")
-                    
-                    if (fbGraphResponse.isSuccessful && fbGraphBody.isNotBlank()) {
-                        val fbJson = json.parseToJsonElement(fbGraphBody)
-                        val fbId = fbJson.jsonObject["id"]?.jsonPrimitive?.contentOrNull ?: ""
-                        val email = fbJson.jsonObject["email"]?.jsonPrimitive?.contentOrNull ?: ""
-                        val name = fbJson.jsonObject["name"]?.jsonPrimitive?.contentOrNull ?: ""
-                        val picture = fbJson.jsonObject["picture"]
-                            ?.jsonObject?.get("data")
-                            ?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull ?: ""
-                        userInfoFields["fb_id"] = fbId
-                        userInfoFields["fb_email"] = email
-                        userInfoFields["fb_name"] = name
-                        userInfoFields["fb_picture"] = picture
-                        Log.d(TAG, "Facebook user: $name ($email) id=$fbId")
-                    }
-                }
-                
-                Log.d(TAG, "Sending user info to server: provider=$provider, fields=${userInfoFields.keys}")
-                loginWithProvider(userInfoFields)
-            } catch (e: Exception) {
-                Log.e(TAG, "OAuth code exchange failed", e)
-                Result.failure(e)
+            if (e !is IOException && e !is HttpException) Log.e(TAG, "Session check failed", e)
+            when (val current = _authState.value) {
+                is AuthState.Authenticated -> current.copy(offline = true)
+                AuthState.Unauthenticated -> current
+                AuthState.Unknown -> loadLastUser()?.let { AuthState.Authenticated(it, offline = true) }
+                    ?: AuthState.Unauthenticated
             }
         }
+        _authState.value = newState
+        newState
     }
 
-    /**
-     * Handle OAuth redirect for providers that don't need client-side token exchange.
-     * Relays the full redirect URL to our server via OkHttp so the server
-     * can process the auth code server-side.
-     */
-    suspend fun handleOAuthRedirect(redirectUrl: String): Result<Unit> {
-        return withContext(Dispatchers.IO) {
-            try {
-                Log.d(TAG, "Relaying OAuth redirect via OkHttp: $redirectUrl")
-                val request = Request.Builder().url(redirectUrl).get().build()
-                val response = okHttpClient.newCall(request).execute()
-                Log.d(TAG, "OAuth redirect response: ${response.code}")
-                response.close()
-                
-                // Now check if we got a session
-                checkSession()
-                
-                if (_authState.value is AuthState.Authenticated) {
-                    Result.success(Unit)
-                } else {
-                    Result.failure(Exception("No session after OAuth redirect"))
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "OAuth redirect relay failed", e)
-                Result.failure(e)
-            }
-        }
-    }
-
-    /**
-     * Handle Facebook access token from implicit flow.
-     * Fetches user info from Graph API, then sends to our server.
-     */
-    suspend fun handleFacebookToken(accessToken: String): Result<Unit> {
-        return withContext(Dispatchers.IO) {
-            try {
-                Log.d(TAG, "Facebook implicit flow: fetching user info from Graph API")
-                
-                val fbGraphRequest = Request.Builder()
-                    .url("https://graph.facebook.com/me?fields=id,name,email,picture.width(200)&access_token=$accessToken")
-                    .get()
-                    .build()
-                val fbGraphResponse = okHttpClient.newCall(fbGraphRequest).execute()
-                val fbGraphBody = fbGraphResponse.body?.string() ?: ""
-                Log.d(TAG, "Facebook Graph API response (${fbGraphResponse.code}): $fbGraphBody")
-                
-                if (!fbGraphResponse.isSuccessful || fbGraphBody.isBlank()) {
-                    return@withContext Result.failure(Exception("Facebook Graph API failed: ${fbGraphResponse.code}"))
-                }
-                
-                val fbJson = json.parseToJsonElement(fbGraphBody)
-                val fbId = fbJson.jsonObject["id"]?.jsonPrimitive?.contentOrNull ?: ""
-                val email = fbJson.jsonObject["email"]?.jsonPrimitive?.contentOrNull ?: ""
-                val name = fbJson.jsonObject["name"]?.jsonPrimitive?.contentOrNull ?: ""
-                val picture = fbJson.jsonObject["picture"]
-                    ?.jsonObject?.get("data")
-                    ?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull ?: ""
-                Log.d(TAG, "Facebook user: $name ($email) id=$fbId")
-                
-                val fields = mutableMapOf(
-                    "provider" to "facebook",
-                    "fb_token" to accessToken,
-                    "fb_id" to fbId,
-                    "fb_name" to name,
-                    "fb_email" to email,
-                    "fb_picture" to picture
-                )
-                
-                loginWithProvider(fields)
-            } catch (e: Exception) {
-                Log.e(TAG, "Facebook token handling failed", e)
-                Result.failure(e)
-            }
-        }
-    }
-
-    /**
-     * Logout: clear cookies and reset state.
-     */
-    fun logout() {
+    /** Sign out here and on the server, and forget per-account data on this device. */
+    suspend fun logout() {
         try {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to clear cookies", e)
+            api.logout()
+        } catch (_: Exception) {
+            // Offline: the server token expires on its own; the cookie is gone either way.
+        }
+        cookieJar.clear(SESSION_COOKIES)
+        clearLastUser()
+        clearPending()
+        for (hook in signOutHooks) {
+            try { hook.onSignedOut() } catch (e: Exception) { Log.e(TAG, "Sign-out hook failed", e) }
         }
         _authState.value = AuthState.Unauthenticated
-        Log.d(TAG, "Logged out")
     }
-    
-    /**
-     * Parse providerPrefs from raw JSON.
-     * PHP returns [] (array) when empty, {} (object) when populated.
-     */
-    private fun parseProviderPrefs(element: JsonElement?): List<ProviderPref> {
-        if (element == null || element !is JsonObject) return emptyList()
-        return element.entries.map { (source, status) ->
-            ProviderPref(source, status.jsonPrimitive.content)
+
+    // ── Google (Credential Manager ID token) ────────────────────────────────
+
+    suspend fun signInWithGoogleIdToken(idToken: String): SignInResult {
+        _signingIn.value = true
+        try {
+            val body = api.loginWithProvider(fields = mapOf("provider" to "google", "accesstoken" to idToken)).string()
+            val response = decodeLogin(body)
+            val user = parseUser(body)
+            return when {
+                user != null -> {
+                    saveLastUser(user)
+                    _authState.value = AuthState.Authenticated(user)
+                    SignInResult.Success
+                }
+                response?.message != null -> SignInResult.Failed(response.message)
+                else -> SignInResult.Failed("Google sign-in couldn't be verified. Please try again.")
+            }
+        } catch (e: IOException) {
+            return SignInResult.Failed("Couldn't reach WatchWhatWhere. Check your connection and try again.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Google sign-in failed", e)
+            return SignInResult.Failed("Sign-in failed. Please try again.")
+        } finally {
+            _signingIn.value = false
         }
+    }
+
+    // ── Website handoff ─────────────────────────────────────────────────────
+
+    /**
+     * Start a website sign-in: remember a fresh verifier/state (kept on disk, so it survives
+     * the app being killed while the browser tab is open) and return the page to open.
+     * [provider] = google | microsoft | facebook | discord, or null for the choice page.
+     */
+    fun startWebSignIn(provider: String?): Uri {
+        val verifier = randomUrlSafe(32)
+        val state = randomUrlSafe(32)
+        prefs.edit()
+            .putString(KEY_PENDING_VERIFIER, verifier)
+            .putString(KEY_PENDING_STATE, state)
+            .putLong(KEY_PENDING_AT, System.currentTimeMillis())
+            .commit()
+        return Uri.parse(APP_LOGIN_URL).buildUpon()
+            .appendQueryParameter("app", BuildConfig.APP_LOGIN_APP)
+            .appendQueryParameter("challenge", challengeFor(verifier))
+            .appendQueryParameter("state", state)
+            .apply { if (provider != null) appendQueryParameter("provider", provider) }
+            .build()
+    }
+
+    /** Is this the app's own sign-in callback (<scheme>://auth?...)? */
+    fun isSignInCallback(uri: Uri?): Boolean =
+        uri != null && uri.scheme == BuildConfig.AUTH_SCHEME && uri.host == "auth"
+
+    /** Finish a website sign-in in the background; the result arrives on [signInResults]. */
+    fun completeWebSignIn(callback: Uri) {
+        appScope.launch {
+            _signInResults.emit(finishWebSignIn(callback))
+        }
+    }
+
+    /**
+     * The browser tab was closed without a result. The pending attempt is kept: with a browser
+     * that has no Auth Tab, the ticket still comes in through the intent filter after this.
+     */
+    fun cancelWebSignIn() {
+        _signInResults.tryEmit(SignInResult.Cancelled)
+    }
+
+    private suspend fun finishWebSignIn(callback: Uri): SignInResult {
+        val ticket = callback.getQueryParameter("ticket")
+        val state = callback.getQueryParameter("state")
+        val verifier = prefs.getString(KEY_PENDING_VERIFIER, null)
+        val expected = prefs.getString(KEY_PENDING_STATE, null)
+        val startedAt = prefs.getLong(KEY_PENDING_AT, 0L)
+        // A callback we didn't ask for (or an old one) is ignored: the ticket is useless
+        // without our verifier anyway, and the pending attempt stays usable.
+        if (ticket.isNullOrBlank() || state.isNullOrBlank() || verifier == null || expected == null ||
+            !MessageDigest.isEqual(state.toByteArray(), expected.toByteArray())
+        ) {
+            return SignInResult.Failed("That sign-in link didn't come from this app. Please try again.")
+        }
+        clearPending()
+        if (System.currentTimeMillis() - startedAt > PENDING_MAX_AGE_MS) {
+            return SignInResult.Failed("Sign-in took too long. Please try again.")
+        }
+        _signingIn.value = true
+        try {
+            val response = api.redeemSignInTicket(
+                app = BuildConfig.APP_LOGIN_APP,
+                ticket = ticket,
+                verifier = verifier
+            )
+            response.body()?.close()
+            response.errorBody()?.close()
+            if (!response.isSuccessful) {
+                return SignInResult.Failed("Sign-in didn't finish. Please try again.")
+            }
+            return when (checkSession()) {
+                is AuthState.Authenticated -> SignInResult.Success
+                else -> SignInResult.Failed("Sign-in didn't finish. Please try again.")
+            }
+        } catch (e: IOException) {
+            return SignInResult.Failed("Couldn't reach WatchWhatWhere. Check your connection and try again.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Sign-in handoff failed", e)
+            return SignInResult.Failed("Sign-in failed. Please try again.")
+        } finally {
+            _signingIn.value = false
+        }
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────────────────
+
+    private fun decodeLogin(body: String): LoginCheckResponse? =
+        if (body.isBlank()) null else try {
+            json.decodeFromString(LoginCheckResponse.serializer(), body)
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun parseUser(body: String): UserInfo? {
+        val info = decodeLogin(body)?.myinfo ?: return null
+        val name = listOf(info.name, info.nama, info.loginname, info.email).firstOrNull { !it.isNullOrBlank() }
+            ?: return null
+        return UserInfo(
+            name = name,
+            email = info.email?.takeUnless { it.endsWith("@ms.user") || it.endsWith("@discord.user") },
+            picture = absoluteUrl(info.picture),
+            provider = info.provider,
+            providerPrefs = (info.providerprefs as? JsonObject)?.entries?.mapNotNull { (source, status) ->
+                (status as? JsonPrimitive)?.content?.let { ProviderPref(source, it) }
+            } ?: emptyList()
+        )
+    }
+
+    private fun absoluteUrl(url: String?): String? = when {
+        url.isNullOrBlank() -> null
+        url.startsWith("https://") -> url
+        url.startsWith("/") -> SITE_BASE_URL.trimEnd('/') + url
+        else -> null
+    }
+
+    private fun saveLastUser(user: UserInfo) {
+        prefs.edit().putString(KEY_USER, json.encodeToString(UserInfo.serializer(), user)).apply()
+    }
+
+    private fun loadLastUser(): UserInfo? = prefs.getString(KEY_USER, null)?.let {
+        try { json.decodeFromString(UserInfo.serializer(), it) } catch (_: Exception) { null }
+    }
+
+    private fun clearLastUser() {
+        prefs.edit().remove(KEY_USER).apply()
+    }
+
+    private fun clearPending() {
+        prefs.edit().remove(KEY_PENDING_VERIFIER).remove(KEY_PENDING_STATE).remove(KEY_PENDING_AT).apply()
+    }
+
+    private fun randomUrlSafe(bytes: Int): String {
+        val b = ByteArray(bytes).also(random::nextBytes)
+        return Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    }
+
+    /** RFC 7636 S256: base64url(SHA-256(verifier)) without padding (43 characters). */
+    private fun challengeFor(verifier: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
+        return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
 }
