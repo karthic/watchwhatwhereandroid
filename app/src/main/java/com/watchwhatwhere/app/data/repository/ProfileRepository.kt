@@ -2,6 +2,7 @@ package com.watchwhatwhere.app.data.repository
 
 import android.content.Context
 import android.util.Log
+import androidx.core.content.edit
 import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
 import com.watchwhatwhere.app.data.model.CreateListResponse
 import com.watchwhatwhere.app.data.model.ProfilePageResponse
@@ -248,7 +249,7 @@ class ProfileRepository @Inject constructor(
     private suspend fun forgetLegacyShareListId() = withContext(Dispatchers.IO) {
         val prefs = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
         if (prefs.contains(LEGACY_KEY_DEFAULT_SHARE_LIST)) {
-            prefs.edit().remove(LEGACY_KEY_DEFAULT_SHARE_LIST).apply()
+            prefs.edit { remove(LEGACY_KEY_DEFAULT_SHARE_LIST) }
         }
     }
 

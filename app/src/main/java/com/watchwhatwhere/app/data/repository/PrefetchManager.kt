@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.os.BatteryManager
 import android.os.PowerManager
 import android.util.Log
+import androidx.core.content.edit
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -80,7 +81,7 @@ class PrefetchManager @Inject constructor(
             adultFilter.ensureLoaded()
             val ids = titleIds.asSequence().distinct().filterNot(adultFilter::isBlocked).take(MAX_TITLES).toList()
             if (ids.isEmpty()) return@launch
-            prefs.edit().putLong(KEY_LAST_RUN, now).apply()
+            prefs.edit { putLong(KEY_LAST_RUN, now) }
             _status.value = Status(running = true, titlesTotal = ids.size, lastRunAt = now)
             try {
                 for (id in ids) {

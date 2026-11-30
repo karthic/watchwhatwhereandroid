@@ -2,6 +2,7 @@ package com.watchwhatwhere.app.data.repository
 
 import android.content.Context
 import android.util.Log
+import androidx.core.content.edit
 import com.watchwhatwhere.app.data.api.MobileConfigApi
 import com.watchwhatwhere.app.data.model.MobileConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -78,10 +79,10 @@ class MobileConfigRepository @Inject constructor(
             val config = sanitize(api.getConfig())
             // Cache the raw JSON
             val configJson = json.encodeToString(config)
-            prefs.edit()
-                .putString(KEY_CONFIG_JSON, configJson)
-                .putLong(KEY_LAST_FETCH, System.currentTimeMillis())
-                .apply()
+            prefs.edit {
+                putString(KEY_CONFIG_JSON, configJson)
+                putLong(KEY_LAST_FETCH, System.currentTimeMillis())
+            }
             _config.value = config
             Log.d(TAG, "Config fetched from network: v${config.app.version}, minVersion=${config.app.minVersion}")
             Result.success(config)
