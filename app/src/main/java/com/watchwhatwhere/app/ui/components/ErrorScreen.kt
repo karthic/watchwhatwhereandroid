@@ -1,59 +1,96 @@
 package com.watchwhatwhere.app.ui.components
 
+import android.text.format.DateUtils
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.watchwhatwhere.app.R
+import com.watchwhatwhere.app.data.repository.isNetworkError
+import com.watchwhatwhere.app.data.repository.userMessage
+import com.watchwhatwhere.app.ui.TestTags
 
+/**
+ * Full-screen "couldn't load" state with an optional Try Again button (tagged
+ * [TestTags.ERROR_RETRY]). Scrolls when the screen is short (landscape).
+ */
 @Composable
 fun ErrorScreen(
     message: String = "Unable to load content",
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        // Logo
+    CenteredScrollColumn(modifier) {
         Image(
             painter = painterResource(id = R.drawable.ic_launcher_foreground),
-            contentDescription = "WatchWhatWhere",
+            contentDescription = null,
             modifier = Modifier.size(96.dp)
         )
-        
-        Spacer(modifier = Modifier.height(24.dp))
-        
-        // App name
+
+        Spacer(modifier = Modifier.height(16.dp))
+
         Text(
             text = "WatchWhatWhere",
-            style = MaterialTheme.typography.headlineMedium
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground
         )
-        
+
         Spacer(modifier = Modifier.height(16.dp))
-        
-        // Error message
+
         Text(
             text = message,
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .widthIn(max = 480.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }
         )
-        
-        // Retry button
+
         if (onRetry != null) {
             Spacer(modifier = Modifier.height(24.dp))
-            
-            Button(onClick = onRetry) {
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.testTag(TestTags.ERROR_RETRY)
+            ) {
                 Text("Try Again")
             }
         }
@@ -61,20 +98,172 @@ fun ErrorScreen(
 }
 
 /**
- * Get a human-readable error message from an exception
+ * A column centred in the space it is given that scrolls when its content is taller (a short
+ * landscape screen), so pull-to-refresh also works over it.
  */
-fun getErrorMessage(error: Throwable?): String {
-    return when {
-        error == null -> "Something went wrong"
-        error.message?.contains("Unable to resolve host", ignoreCase = true) == true ||
-        error.message?.contains("UnknownHostException", ignoreCase = true) == true ||
-        error.message?.contains("No address associated", ignoreCase = true) == true -> 
-            "No internet connection.\nPlease check your network and try again."
-        error.message?.contains("timeout", ignoreCase = true) == true ->
-            "Connection timed out.\nPlease try again."
-        error.message?.contains("SSL", ignoreCase = true) == true ||
-        error.message?.contains("certificate", ignoreCase = true) == true ->
-            "Secure connection failed.\nPlease try again later."
-        else -> "Unable to load content.\nPlease try again."
+@Composable
+private fun CenteredScrollColumn(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val minHeight = if (constraints.hasBoundedHeight) maxHeight else 0.dp
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = minHeight)
+                .padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            content = content
+        )
+    }
+}
+
+/** A short message for the user about [error] (the site's own text when it refused something). */
+fun getErrorMessage(error: Throwable?): String = error?.userMessage() ?: "Something went wrong. Please try again."
+
+/**
+ * A list with nothing in it (not an error): an icon, a title, an optional line of explanation
+ * and an optional action. Scrolls when the screen is short.
+ */
+@Composable
+fun EmptyState(
+    icon: ImageVector,
+    title: String,
+    modifier: Modifier = Modifier,
+    message: String? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    CenteredScrollColumn(modifier) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(64.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .widthIn(max = 480.dp)
+                .semantics { heading() }
+        )
+        if (message != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 480.dp)
+            )
+        }
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            OutlinedButton(onClick = onAction) { Text(actionLabel) }
+        }
+    }
+}
+
+/**
+ * The end of a paged list: a spinner while the next page loads, or "Couldn't load more" with
+ * Retry when it failed (the list stays; nothing is retried by itself).
+ */
+@Composable
+fun LoadMoreFooter(
+    isLoading: Boolean,
+    error: Throwable?,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            error != null -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+            ) {
+                Text(
+                    text = if (error.isNetworkError()) "Couldn't load more. Check your connection."
+                    else "Couldn't load more. ${error.userMessage()}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                TextButton(onClick = onRetry, modifier = Modifier.testTag(TestTags.ERROR_RETRY)) {
+                    Text("Retry")
+                }
+            }
+            isLoading -> CircularProgressIndicator(modifier = Modifier.size(32.dp))
+        }
+    }
+}
+
+/**
+ * Says that what is shown is a copy saved on this phone (it couldn't be refreshed), and when it
+ * was saved, with an optional Retry. [offline]: true = no connection, false = the site had a
+ * problem, null = not known.
+ */
+@Composable
+fun SavedCopyBanner(
+    savedAt: Long,
+    modifier: Modifier = Modifier,
+    offline: Boolean? = null,
+    onRetry: (() -> Unit)? = null
+) {
+    val age = remember(savedAt) { savedAgo(savedAt) }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(start = 16.dp, end = 4.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (offline == true) Icons.Outlined.CloudOff else Icons.Outlined.History,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = when (offline) {
+                true -> "Offline. Showing a copy saved $age."
+                false -> "Couldn't refresh. Showing a copy saved $age."
+                null -> "Showing a copy saved $age."
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 12.dp)
+        )
+        if (onRetry != null) {
+            TextButton(onClick = onRetry) { Text("Retry") }
+        }
+    }
+}
+
+/** "5 minutes ago", "yesterday"... for a saved copy. */
+fun savedAgo(savedAt: Long, now: Long = System.currentTimeMillis()): String {
+    if (now - savedAt < DateUtils.MINUTE_IN_MILLIS) return "just now"
+    val text = DateUtils.getRelativeTimeSpanString(savedAt, now, DateUtils.MINUTE_IN_MILLIS).toString()
+    // Mid-sentence: "saved yesterday", not "saved Yesterday" (dates like "Nov 3" stay as they are).
+    return if (text.equals("yesterday", ignoreCase = true) || text.equals("today", ignoreCase = true)) {
+        text.lowercase()
+    } else {
+        text
     }
 }

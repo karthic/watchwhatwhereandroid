@@ -1,41 +1,68 @@
 package com.watchwhatwhere.app.ui.theme
 
-import android.app.Activity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
+import androidx.compose.ui.graphics.Color
 
+/**
+ * The app is always dark. Every Material 3 role is set (including the surfaceContainer roles
+ * used by cards, menus, dialogs and the navigation bar), so none of M3's default purple shows.
+ * The system bars are styled once in MainActivity (light icons on a transparent dark bar).
+ */
 private val DarkColorScheme = darkColorScheme(
     primary = AccentBlue,
-    secondary = AccentGreen,
-    tertiary = Pink80,
+    onPrimary = OnAccentBlue,
+    primaryContainer = BlueContainer,
+    onPrimaryContainer = OnBlueContainer,
+    inversePrimary = BlueInverse,
+
+    secondary = BlueGrey,
+    onSecondary = OnBlueGrey,
+    secondaryContainer = BlueGreyContainer,
+    onSecondaryContainer = OnBlueGreyContainer,
+
+    tertiary = AccentGreen,
+    onTertiary = Color.Black,
+    tertiaryContainer = GreenContainer,
+    onTertiaryContainer = OnGreenContainer,
+
     background = DarkBackground,
-    surface = DarkSurface,
-    onPrimary = TextPrimary,
-    onSecondary = TextPrimary,
-    onTertiary = TextPrimary,
     onBackground = TextPrimary,
+
+    surface = DarkBackground,
     onSurface = TextPrimary,
+    surfaceVariant = CardBackground,
+    onSurfaceVariant = TextSecondary,
+    // Elevated surfaces get lighter (the classic dark-theme overlay), never tinted blue.
+    surfaceTint = Color.White,
+    inverseSurface = Color(0xFFE6E6E6),
+    inverseOnSurface = DarkSurface,
+
+    surfaceBright = SurfaceBright,
+    surfaceDim = DarkBackground,
+    surfaceContainerLowest = SurfaceLowest,
+    surfaceContainerLow = SurfaceLow,
+    surfaceContainer = SurfaceContainerColor,
+    surfaceContainerHigh = SurfaceHigh,
+    surfaceContainerHighest = SurfaceHighest,
+
+    error = ErrorRed,
+    onError = OnErrorRed,
+    errorContainer = ErrorContainerRed,
+    onErrorContainer = OnErrorContainerRed,
+
+    outline = OutlineGrey,
+    outlineVariant = OutlineVariantGrey,
+    scrim = Color.Black
 )
 
 @Composable
 fun WatchWhatWhereTheme(
     content: @Composable () -> Unit
 ) {
-    val colorScheme = DarkColorScheme
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as Activity).window
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
-        }
-    }
-
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = DarkColorScheme,
         typography = Typography,
         content = content
     )
