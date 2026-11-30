@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
-import android.text.format.DateUtils
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -106,8 +105,12 @@ import com.watchwhatwhere.app.ui.TestTags
 import com.watchwhatwhere.app.ui.components.ErrorScreen
 import com.watchwhatwhere.app.ui.components.StreamingLogo
 import com.watchwhatwhere.app.ui.components.TitleCarousel
+import com.watchwhatwhere.app.ui.components.savedAgo
 import com.watchwhatwhere.app.ui.openExternal
 import com.watchwhatwhere.app.ui.openWebPage
+import com.watchwhatwhere.app.ui.theme.StarGold
+import com.watchwhatwhere.app.ui.theme.ThumbDownRed
+import com.watchwhatwhere.app.ui.theme.ThumbUpGreen
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
@@ -925,10 +928,10 @@ private fun TitleDetailContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(watchOptions) { watchUrl ->
+                                // Tagged TestTags.WATCH_OPTION by StreamingLogo itself.
                                 StreamingLogo(
                                     watchUrl = watchUrl,
-                                    isHidden = prefs[watchUrl.source] == "hide",
-                                    modifier = Modifier.testTag(TestTags.WATCH_OPTION)
+                                    isHidden = prefs[watchUrl.source] == "hide"
                                 )
                             }
                         }
@@ -1095,7 +1098,6 @@ private fun TitleDetailContent(
 // Header, info, share links
 // ─────────────────────────────────────────────────────────────────────────────
 
-private val StarGold = Color(0xFFFFC107)
 private val DislikeBrown = Color(0xFFA1887F)
 
 @Composable
@@ -1355,7 +1357,7 @@ private fun TitleActionBar(
                     checked = tagState.vote == "up",
                     busy = TagAction.VOTE in tagState.busy,
                     enabled = tagState.canRun(TagAction.VOTE),
-                    activeColor = Color(0xFF66BB6A),
+                    activeColor = ThumbUpGreen,
                     onToggle = { onVote("up") },
                     modifier = toggle
                 )
@@ -1365,7 +1367,7 @@ private fun TitleActionBar(
                     checked = tagState.vote == "down",
                     busy = TagAction.VOTE in tagState.busy,
                     enabled = tagState.canRun(TagAction.VOTE),
-                    activeColor = Color(0xFFEF5350),
+                    activeColor = ThumbDownRed,
                     onToggle = { onVote("down") },
                     modifier = toggle
                 )
@@ -2242,9 +2244,8 @@ internal fun NotAvailableState(title: String, message: String, onBack: () -> Uni
 /** "This is the copy saved on the phone" (offline, or the site couldn't be reached), with Retry. */
 @Composable
 internal fun SavedCopyNotice(savedAt: Long, error: Throwable?, onRetry: () -> Unit, modifier: Modifier = Modifier) {
-    val ago = remember(savedAt) {
-        DateUtils.getRelativeTimeSpanString(savedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
-    }
+    // Same wording as the lists' SavedCopyBanner ("just now", "5 minutes ago", "yesterday").
+    val ago = remember(savedAt) { savedAgo(savedAt) }
     val text = if (error == null || error.isNetworkError()) {
         "Saved copy ($ago). You're offline or the site can't be reached."
     } else {

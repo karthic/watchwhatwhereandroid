@@ -28,6 +28,12 @@ sdkmanager --install emulator platform-tools "$image" | grep -v '^\[' || true
 image_dir="$sdk/system-images/android-36/google_apis/x86_64"
 [[ -d "$image_dir" ]] || { echo "::error::System image not installed: $image_dir"; exit 1; }
 echo no | avdmanager create avd -n smoke -k "$image" --force
+# A common phone size (360 x 800 dp at 320 dpi), so the screenshots look like a real phone.
+cat >> "$ANDROID_AVD_HOME/smoke.avd/config.ini" <<'INI'
+hw.lcd.width=720
+hw.lcd.height=1600
+hw.lcd.density=320
+INI
 emulator -list-avds
 
 emulator -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
@@ -70,13 +76,25 @@ if [[ -f "$test_apk" ]]; then
   timeout 1200 adb shell am instrument -w -r -e clearPackageData false \
     "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/instrument.txt"
   set -e
+  # The offline test turns the network off; make sure it is back on whatever happened.
+  adb shell cmd connectivity airplane-mode disable > /dev/null 2>&1 || true
+  adb shell svc wifi enable > /dev/null 2>&1 || true
+  adb shell svc data enable > /dev/null 2>&1 || true
   if grep -qE "FAILURES!!!|Process crashed|INSTRUMENTATION_FAILED|shortMsg=" "$out/instrument.txt"; then
     echo "::error::Instrumented smoke tests failed (see instrument.txt)"
     fail=1
   elif ! grep -q "^OK (" "$out/instrument.txt"; then
     echo "::warning::No instrumented test results"
   fi
-  adb pull "/sdcard/Android/data/$pkg/files/screenshots" "$out/" > /dev/null 2>&1 || true
+  # Screenshots the tests saved (SmokeDevice.screenshot): <app external files>/screenshots.
+  shots="/sdcard/Android/data/$pkg/files/screenshots"
+  adb pull "$shots" "$out/" || true
+  if ! ls "$out/screenshots/"*.png > /dev/null 2>&1; then
+    # Fallback: read the folder as the (debuggable) app itself.
+    mkdir -p "$out/screenshots"
+    adb exec-out run-as "$pkg" sh -c "cd $shots && tar cf - *.png" | tar xf - -C "$out/screenshots/" || true
+  fi
+  echo "Screenshots: $(ls "$out/screenshots" 2>/dev/null | tr '\n' ' ')"
 fi
 
 adb logcat -d > "$out/logcat.txt" || true
