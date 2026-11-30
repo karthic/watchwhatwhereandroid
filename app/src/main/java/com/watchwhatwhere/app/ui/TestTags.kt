@@ -18,6 +18,7 @@ object TestTags {
     const val TITLE_NAME = "title_name"
     const val WATCH_OPTION = "watch_option"            // each where-to-watch entry
     const val ARTIST_SCREEN = "artist_screen"
+    const val PRODUCTION_COMPANY = "production_company" // each company on a title page
     const val PROVIDERS_SCREEN = "providers_screen"
     const val PROVIDER_ITEM = "provider_item"
     const val LOGIN_SCREEN = "login_screen"

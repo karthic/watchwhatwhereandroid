@@ -29,6 +29,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -38,7 +41,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -166,6 +168,9 @@ fun NavHostController.navigateToTitle(titleId: Long) = navigate(Screen.TitleDeta
 
 fun NavHostController.navigateToArtist(artistId: Long) = navigate(Screen.Artist.createRoute(artistId))
 
+/** Every bottom-bar destination (signed in or not). */
+private val TabRoutes = setOf(Screen.Home.route, Screen.Providers.route, Screen.Lists.route, Screen.Account.route, Screen.Login.route)
+
 /** Switch bottom-bar tabs the standard way: one copy of each tab, its state kept. */
 private fun NavHostController.navigateToTab(route: String) {
     navigate(route) {
@@ -204,6 +209,15 @@ fun AppNavigation(
     val signedIn = authState is AuthState.Authenticated
     val tabs = if (signedIn) listOf(HomeTab, ProvidersTab, ListsTab, AccountTab) else listOf(HomeTab, ProvidersTab, SignInTab)
 
+    // The tab the user is in: a tab's own screen, or, on a screen opened from a tab (a title,
+    // Browse, Search...), the tab it was opened from, so the bar always shows where they are.
+    var lastTab by rememberSaveable { mutableStateOf(Screen.Home.route) }
+    val currentRoute = currentDestination?.route
+    val activeTab = currentRoute?.takeIf { it in TabRoutes } ?: lastTab
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != null && currentRoute in TabRoutes) lastTab = currentRoute
+    }
+
     // Each screen handles the status bar itself (top app bars, backdrops drawn behind it); the
     // Scaffold only reserves room for the bottom bar.
     Scaffold(
@@ -211,10 +225,18 @@ fun AppNavigation(
         bottomBar = {
             NavigationBar {
                 tabs.forEach { tab ->
-                    val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                    val selected = tab.route == activeTab
                     NavigationBarItem(
                         selected = selected,
-                        onClick = { navController.navigateToTab(tab.route) },
+                        onClick = {
+                            // The tab already shown: back to its first screen (Material behaviour).
+                            val backToRoot = selected && currentRoute != tab.route &&
+                                navController.popBackStack(tab.route, inclusive = false)
+                            if (!backToRoot) {
+                                lastTab = tab.route
+                                navController.navigateToTab(tab.route)
+                            }
+                        },
                         icon = { Icon(if (selected) tab.selectedIcon else tab.icon, contentDescription = null) },
                         label = { Text(tab.label) }
                     )

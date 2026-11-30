@@ -1,19 +1,18 @@
 package com.watchwhatwhere.app.ui.screens
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -25,8 +24,13 @@ import com.watchwhatwhere.app.data.model.TitleItem
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.data.repository.userMessage
+import com.watchwhatwhere.app.ui.components.EmptyState
 import com.watchwhatwhere.app.ui.components.ErrorScreen
+import com.watchwhatwhere.app.ui.components.LoadMoreEffect
+import com.watchwhatwhere.app.ui.components.LoadMoreFooter
+import com.watchwhatwhere.app.ui.components.PosterGridColumns
 import com.watchwhatwhere.app.ui.components.TitleCard
+import com.watchwhatwhere.app.ui.theme.Dimens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,9 +72,13 @@ class ProdCompanyViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             paginator.state.collect { page ->
+                // As in Browse: a saved first page shows at once (no spinner over it), and the
+                // saved-copy notice waits until the refresh is over (else it would flash).
+                val firstLoad = page.isLoadingFirstPage || (!page.loaded && page.error == null)
+                val idle = page.loaded && !page.isLoadingFirstPage && !page.isLoadingMore && !page.isRefreshing
                 _uiState.update {
                     it.copy(
-                        isLoading = page.isLoadingFirstPage || (!page.loaded && page.error == null),
+                        isLoading = firstLoad && page.items.isEmpty(),
                         titles = page.items,
                         isLoadingMore = page.isLoadingMore,
                         canLoadMore = page.canLoadMore,
@@ -78,7 +86,7 @@ class ProdCompanyViewModel @Inject constructor(
                         error = page.firstPageError,
                         loadMoreError = page.loadMoreError,
                         isEmpty = page.isEmpty,
-                        savedAt = page.savedAt
+                        savedAt = page.savedAt.takeIf { idle }
                     )
                 }
             }
@@ -135,17 +143,13 @@ fun ProductionCompanyScreen(
 
     LaunchedEffect(companyId) { viewModel.bind(companyId, companyName) }
 
-    // Infinite scroll: ask for the next page when the last rows come into view.
-    val nearEnd by remember {
-        derivedStateOf {
-            val info = gridState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            info.totalItemsCount > 0 && last >= info.totalItemsCount - 7
-        }
-    }
-    LaunchedEffect(nearEnd, uiState.canLoadMore, uiState.titles.size) {
-        if (nearEnd && uiState.canLoadMore) viewModel.loadMore()
-    }
+    // Infinite scroll (shared with Browse): a failed page waits for the footer's Retry.
+    LoadMoreEffect(
+        state = gridState,
+        itemCount = uiState.titles.size,
+        canLoadMore = uiState.canLoadMore,
+        onLoadMore = viewModel::loadMore
+    )
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -181,27 +185,23 @@ fun ProductionCompanyScreen(
             when {
                 uiState.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 error != null -> ErrorScreen(message = error.userMessage(), onRetry = viewModel::retry)
-                uiState.isEmpty -> Text(
-                    text = "No titles from this company yet.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(32.dp)
+                uiState.isEmpty -> EmptyState(
+                    icon = Icons.Outlined.Movie,
+                    title = "No titles from this company yet"
                 )
                 else -> PullToRefreshBox(
                     isRefreshing = uiState.isRefreshing,
                     onRefresh = viewModel::refresh,
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    // The same poster grid as Browse and the streaming services' titles.
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(130.dp),
+                        columns = PosterGridColumns,
                         state = gridState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        contentPadding = PaddingValues(Dimens.ScreenPadding),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         val savedAt = uiState.savedAt
                         if (savedAt != null) {
@@ -217,32 +217,13 @@ fun ProductionCompanyScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        val loadMoreError = uiState.loadMoreError
-                        when {
-                            uiState.isLoadingMore -> item(key = "more", span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
-                                }
-                            }
-                            loadMoreError != null -> item(key = "more_error", span = { GridItemSpan(maxLineSpan) }) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Couldn't load more. ${loadMoreError.userMessage()}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    TextButton(onClick = viewModel::retry) { Text("Retry") }
-                                }
+                        if (uiState.isLoadingMore || uiState.loadMoreError != null) {
+                            item(key = "footer", span = { GridItemSpan(maxLineSpan) }, contentType = "footer") {
+                                LoadMoreFooter(
+                                    isLoading = uiState.isLoadingMore,
+                                    error = uiState.loadMoreError,
+                                    onRetry = viewModel::retry
+                                )
                             }
                         }
                     }

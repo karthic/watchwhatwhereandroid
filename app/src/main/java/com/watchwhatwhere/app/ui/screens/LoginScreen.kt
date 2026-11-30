@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -200,9 +201,11 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
                     modifier = Modifier.widthIn(max = 420.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    // The logo alone (the launcher icon's layer is an opaque black square).
                     Image(
-                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                        painter = painterResource(id = R.drawable.ic_launcher_monochrome),
                         contentDescription = null,
+                        colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onBackground),
                         modifier = Modifier.size(96.dp)
                     )
                     Spacer(Modifier.height(16.dp))

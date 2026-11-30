@@ -2,12 +2,15 @@ package com.watchwhatwhere.app
 
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -15,6 +18,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -94,6 +99,8 @@ class SmokeTest {
         }
         settle()
         shot("02-browse")
+        // Opened from Home: the bar still shows the Home tab as the current one.
+        compose.onNode(hasText("Home") and hasClickAction()).assertIsSelected()
 
         // One genre: its titles, or the "no titles in this genre" empty state; never an error,
         // and the Adult genre is never offered.
@@ -131,6 +138,24 @@ class SmokeTest {
         settle()
         shot("06-title-scrolled")
 
+        // A production company on the title page opens its titles.
+        if (scrollToKey("prods")) {
+            // Scrolled to the top of the list, the item sits under the title page's top bar: a
+            // tap there would hit the bar, so the click action is run directly.
+            compose.onAllNodesWithTag(TestTags.PRODUCTION_COMPANY)[0].performSemanticsAction(SemanticsActions.OnClick)
+            waitFor("the production company's titles") {
+                !exists(TestTags.TITLE_DETAIL_SCREEN) &&
+                    (count(TestTags.TITLE_CARD) > 0 || textExists("No titles from this company") || exists(TestTags.ERROR_RETRY))
+            }
+            settle()
+            shot("07-production-company")
+            assertFalse("The production company's titles show an error", exists(TestTags.ERROR_RETRY))
+            Espresso.pressBack()
+            waitFor("the title page again") { exists(TestTags.TITLE_DETAIL_SCREEN) }
+        } else {
+            Log.w(TAG, "\"$name\" lists no production company: that page is not checked")
+        }
+
         Espresso.pressBack()
         waitFor("the search results again") {
             !exists(TestTags.TITLE_DETAIL_SCREEN) && count(TestTags.SEARCH_RESULT_TITLE) > 0
@@ -144,7 +169,7 @@ class SmokeTest {
                     (count(TestTags.TITLE_CARD) > 0 || exists(TestTags.NOT_AVAILABLE) || exists(TestTags.ERROR_RETRY))
             }
             settle()
-            shot("07-artist")
+            shot("08-artist")
             assertFalse("The artist page shows an error", exists(TestTags.ERROR_RETRY))
             assertFalse("The artist opened as a title", exists(TestTags.TITLE_DETAIL_SCREEN))
         } else {
@@ -158,7 +183,7 @@ class SmokeTest {
         clickTab("Providers")
         waitFor("streaming services") { exists(TestTags.PROVIDERS_SCREEN) && count(TestTags.PROVIDER_ITEM) > 0 }
         settle()
-        shot("08-providers")
+        shot("09-providers")
 
         compose.onAllNodesWithTag(TestTags.PROVIDER_ITEM)[0].performClick()
         waitFor("the service's titles") {
@@ -166,7 +191,7 @@ class SmokeTest {
                 (count(TestTags.TITLE_CARD) > 0 || textExists("No titles found on") || exists(TestTags.ERROR_RETRY))
         }
         settle()
-        shot("09-provider-titles")
+        shot("10-provider-titles")
         assertFalse("The service's titles show an error", exists(TestTags.ERROR_RETRY))
 
         // Back closes the opened service first, not the tab.
@@ -183,7 +208,7 @@ class SmokeTest {
             compose.onNodeWithTag(TestTags.LOGIN_PROVIDER_PREFIX + provider).assertExists().assertIsEnabled()
         }
         settle()
-        shot("10-sign-in")
+        shot("11-sign-in")
     }
 
     @Test
@@ -206,7 +231,7 @@ class SmokeTest {
             exists(TestTags.HOME_SCREEN) && !exists(TestTags.TITLE_DETAIL_SCREEN) && count(TestTags.TITLE_CARD) > index
         }
         settle()
-        shot("11-offline-home")
+        shot("12-offline-home")
 
         compose.onAllNodesWithTag(TestTags.TITLE_CARD)[index].performClick()
         waitFor("the saved title page") { exists(TestTags.TITLE_DETAIL_SCREEN) && exists(TestTags.TITLE_NAME) }
@@ -214,7 +239,7 @@ class SmokeTest {
         // The refresh fails offline: the page says it is the copy saved on the phone.
         waitFor("the saved-copy notice") { textExists("Saved copy") }
         settle()
-        shot("12-offline-title")
+        shot("13-offline-title")
     }
 
     // ── Steps ───────────────────────────────────────────────────────────────
@@ -288,6 +313,16 @@ class SmokeTest {
     private fun textOf(tag: String): String =
         compose.onNodeWithTag(tag).fetchSemanticsNode().config
             .getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
+
+    /** Scrolls the lazy list that has an item with [key] to it; false when there is none. */
+    private fun scrollToKey(key: Any): Boolean {
+        val lists = compose.onAllNodes(hasScrollToKeyAction())
+        val count = runCatching { lists.fetchSemanticsNodes().size }.getOrDefault(0)
+        for (i in 0 until count) {
+            if (runCatching { lists[i].performScrollToKey(key) }.isSuccess) return true
+        }
+        return false
+    }
 
     private fun tagsStartingWith(prefix: String): List<String> =
         compose.onAllNodes(SemanticsMatcher("testTag starts with $prefix") {

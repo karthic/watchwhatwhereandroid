@@ -1787,6 +1787,7 @@ private fun ProductionSection(
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .clickable(role = Role.Button) { onClick(company.id, company.nama) }
+                        .testTag(TestTags.PRODUCTION_COMPANY)
                         .heightIn(min = 56.dp)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
