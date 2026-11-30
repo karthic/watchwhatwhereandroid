@@ -8,7 +8,10 @@
         <item name="postSplashScreenTheme">@style/Theme.WatchWhatWhere</item>
     </style>
     
-    <!-- Main app theme -->
+    <!-- Main app theme (always dark): the window matches the Compose background, so no grey
+         shows before the first frame or while the window resizes. -->
     <style name="Theme.WatchWhatWhere" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:colorBackground">@color/window_background</item>
     </style>
 </resources>

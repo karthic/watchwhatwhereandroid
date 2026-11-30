@@ -1,70 +1,157 @@
 package com.watchwhatwhere.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.RateReview
 import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material3.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import coil.compose.AsyncImage
-import com.watchwhatwhere.app.data.model.*
+import com.watchwhatwhere.app.data.model.ProfileTitleItem
+import com.watchwhatwhere.app.data.model.ReviewItem
+import com.watchwhatwhere.app.data.model.UserList
+import com.watchwhatwhere.app.data.model.UserListItem
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.PagingState
 import com.watchwhatwhere.app.data.repository.ProfileRepository
 import com.watchwhatwhere.app.data.repository.userMessage
-import com.watchwhatwhere.app.ui.theme.CardBackground
+import com.watchwhatwhere.app.ui.components.EmptyState
+import com.watchwhatwhere.app.ui.components.ErrorScreen
+import com.watchwhatwhere.app.ui.components.LoadMoreEffect
+import com.watchwhatwhere.app.ui.components.LoadMoreFooter
+import com.watchwhatwhere.app.ui.components.PosterCard
+import com.watchwhatwhere.app.ui.components.PosterGridColumns
+import com.watchwhatwhere.app.ui.components.PosterImage
+import com.watchwhatwhere.app.ui.components.getErrorMessage
+import com.watchwhatwhere.app.ui.theme.Dimens
+import com.watchwhatwhere.app.ui.theme.PosterScrim
+import com.watchwhatwhere.app.ui.theme.ScreenInsets
+import com.watchwhatwhere.app.ui.theme.StarGold
+import com.watchwhatwhere.app.ui.theme.ThumbDownRed
+import com.watchwhatwhere.app.ui.theme.ThumbUpGreen
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
 import javax.inject.Inject
 
 // ─────────────────────────────────────────────
 // ViewModel
 // ─────────────────────────────────────────────
 
+/** What one of the lists shows. */
 data class PageState<T>(
     val items: List<T> = emptyList(),
-    val page: Int = -1,
-    val hasMore: Boolean = true,
+    /** The first load: nothing to show yet (full-screen spinner). */
     val isLoading: Boolean = false,
+    /** The next page is loading (spinner at the end). */
+    val isLoadingMore: Boolean = false,
+    /** Pull to refresh (the items stay meanwhile). */
     val isRefreshing: Boolean = false,
-    val error: String? = null
-)
+    /** Loaded at least once, so an empty [items] means the list is empty. */
+    val loaded: Boolean = false,
+    /** Time to ask for the next page when the user nears the end. */
+    val canLoadMore: Boolean = false,
+    /** Nothing could be loaded: full-screen error with Retry (never "empty"). */
+    val error: Throwable? = null,
+    /** A later page failed: the list stays, with Retry at its end. */
+    val loadMoreError: Throwable? = null
+) {
+    val isEmpty: Boolean get() = loaded && items.isEmpty() && error == null
+}
 
 @HiltViewModel
 class ListsViewModel @Inject constructor(
+    private val savedStateHandle: SavedStateHandle,
     private val profileRepository: ProfileRepository
 ) : ViewModel() {
 
@@ -87,22 +174,36 @@ class ListsViewModel @Inject constructor(
     val seenList: StateFlow<PageState<ProfileTitleItem>> = seenPager.state.asPageState()
     val rated: StateFlow<PageState<ProfileTitleItem>> = ratedPager.state.asPageState()
     val reviews: StateFlow<PageState<ReviewItem>> = reviewsPager.state.asPageState()
-    
+
     private val _userLists = MutableStateFlow(PageState<UserList>())
     val userLists: StateFlow<PageState<UserList>> = _userLists.asStateFlow()
-    
+
+    private val _selectedList = MutableStateFlow<UserList?>(null)
+    /** The custom list opened in the Lists tab (Back closes it). */
+    val selectedList: StateFlow<UserList?> = _selectedList.asStateFlow()
+
     private val _selectedListItems = MutableStateFlow(PageState<UserListItem>())
     val selectedListItems: StateFlow<PageState<UserListItem>> = _selectedListItems.asStateFlow()
-    
-    var selectedTab by mutableIntStateOf(0)
-    
+
+    private val tab = mutableIntStateOf(savedStateHandle.get<Int>(KEY_TAB) ?: 0)
+    /** The sub-tab shown (Watchlist, Seen, ...); kept when the system closes the app. */
+    var selectedTab: Int
+        get() = tab.intValue
+        set(value) {
+            tab.intValue = value
+            savedStateHandle[KEY_TAB] = value
+        }
+
     /** The account's default share list (kept by the site, per account). */
     val defaultShareListId: StateFlow<String?> = profileRepository.defaultShareListId
 
     private val _message = MutableStateFlow<String?>(null)
     /** A message for the user (e.g. the site refused a change: "Maximum of 10 share lists allowed"). */
     val message: StateFlow<String?> = _message.asStateFlow()
-    
+
+    private var userListsJob: Job? = null
+    private var listItemsJob: Job? = null
+
     init {
         viewModelScope.launch { profileRepository.refreshDefaultShareList() }
     }
@@ -110,105 +211,185 @@ class ListsViewModel @Inject constructor(
     fun messageShown() {
         _message.value = null
     }
-    
-    fun setDefaultShareList(listId: String) {
+
+    /** Make [list] the default share list ([makeDefault] = false: no default). */
+    fun setDefaultShareList(list: UserList, makeDefault: Boolean) {
         viewModelScope.launch {
-            profileRepository.setDefaultShareList(listId).onFailure { _message.value = it.userMessage() }
+            profileRepository.setDefaultShareList(if (makeDefault) list.id else null)
+                .onSuccess {
+                    _message.value = if (makeDefault) "Shared titles now go to “${list.nama}”."
+                    else "“${list.nama}” is no longer your share list."
+                }
+                .onFailure { _message.value = "Couldn't change your share list. ${it.userMessage()}" }
         }
     }
-    
+
+    /** Load the first page of a sub-tab's list unless it is already loaded (or failed: Retry). */
+    fun ensureLoaded(tabIndex: Int) {
+        when (ListTab.entries.getOrNull(tabIndex)) {
+            ListTab.WATCHLIST -> watchPager.start()
+            ListTab.SEEN -> seenPager.start()
+            ListTab.RATED -> ratedPager.start()
+            ListTab.REVIEWS -> reviewsPager.start()
+            ListTab.LISTS -> if (!_userLists.value.loaded && _userLists.value.error == null) loadUserLists()
+            null -> Unit
+        }
+    }
+
     fun loadWatchlist(refresh: Boolean = false) = page(watchPager, refresh)
-    
+
     fun loadSeenList(refresh: Boolean = false) = page(seenPager, refresh)
-    
+
     fun loadRated(refresh: Boolean = false) = page(ratedPager, refresh)
-    
+
     fun loadReviews(refresh: Boolean = false) = page(reviewsPager, refresh)
 
-    /** First page, next page, or (pull to refresh / retry after an error) from the first page again. */
+    fun retryWatchlist() = watchPager.retry()
+
+    fun retrySeenList() = seenPager.retry()
+
+    fun retryRated() = ratedPager.retry()
+
+    fun retryReviews() = reviewsPager.retry()
+
+    /** Next page, or (pull to refresh) from the first page again. A failed page is retried only by Retry. */
     private fun page(pager: Paginator<*, *>, refresh: Boolean) {
         when {
             refresh -> pager.refresh()
-            pager.state.value.error != null -> pager.retry()
             !pager.state.value.loaded -> pager.start()
             else -> pager.loadMore()
         }
     }
-    
+
     fun loadUserLists(refresh: Boolean = false) {
-        if (_userLists.value.isLoading) return
-        _userLists.value = _userLists.value.copy(isLoading = true, isRefreshing = refresh, error = null)
-        
-        viewModelScope.launch {
+        if (userListsJob?.isActive == true) return
+        _userLists.value = _userLists.value.copy(
+            isLoading = _userLists.value.items.isEmpty() && !refresh,
+            isRefreshing = refresh,
+            error = null
+        )
+        userListsJob = viewModelScope.launch {
             profileRepository.getUserLists().fold(
-                onSuccess = { lists ->
-                    _userLists.value = PageState(
-                        items = lists,
-                        hasMore = false,
-                        isLoading = false
-                    )
+                onSuccess = { fetched ->
+                    val lists = fetched.distinctBy { it.id }
+                    _userLists.value = PageState(items = lists, loaded = true)
+                    // Reopen the list that was open (after the system closed the app), or close
+                    // one that no longer exists.
+                    val openId = _selectedList.value?.id ?: savedStateHandle.get<String>(KEY_LIST)
+                    if (openId != null) {
+                        val open = lists.firstOrNull { it.id == openId }
+                        if (open == null) {
+                            closeList()
+                        } else if (_selectedList.value == null) {
+                            openList(open)
+                        } else {
+                            _selectedList.value = open
+                        }
+                    }
                 },
                 onFailure = { e ->
-                    _userLists.value = _userLists.value.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        error = e.userMessage()
-                    )
+                    if (_userLists.value.items.isEmpty()) {
+                        _userLists.value = PageState(error = e)
+                    } else {
+                        _userLists.value = _userLists.value.copy(isLoading = false, isRefreshing = false)
+                        _message.value = "Couldn't refresh your lists. ${e.userMessage()}"
+                    }
                 }
             )
         }
     }
-    
-    fun loadListItems(listId: String) {
-        _selectedListItems.value = PageState(isLoading = true)
-        viewModelScope.launch {
+
+    fun openList(list: UserList) {
+        _selectedList.value = list
+        savedStateHandle[KEY_LIST] = list.id
+        loadListItems(list.id)
+    }
+
+    fun closeList() {
+        listItemsJob?.cancel()
+        _selectedList.value = null
+        savedStateHandle.remove<String>(KEY_LIST)
+        _selectedListItems.value = PageState()
+    }
+
+    fun loadListItems(listId: String, refresh: Boolean = false) {
+        listItemsJob?.cancel()
+        val current = _selectedListItems.value
+        _selectedListItems.value = if (refresh && current.loaded) current.copy(isRefreshing = true, error = null)
+            else PageState(isLoading = true)
+        listItemsJob = viewModelScope.launch {
             profileRepository.getListItems(listId).fold(
                 onSuccess = { items ->
-                    _selectedListItems.value = PageState(items = items, hasMore = false)
+                    _selectedListItems.value = PageState(items = items.distinctBy { it.id }, loaded = true)
                 },
                 onFailure = { e ->
-                    _selectedListItems.value = PageState(hasMore = false, error = e.userMessage())
+                    val shown = _selectedListItems.value
+                    if (shown.items.isNotEmpty()) {
+                        _selectedListItems.value = shown.copy(isRefreshing = false)
+                        _message.value = "Couldn't refresh this list. ${e.userMessage()}"
+                    } else {
+                        // A failure is an error with Retry, never "This list is empty".
+                        _selectedListItems.value = PageState(error = e)
+                    }
                 }
             )
         }
     }
-    
+
     /** New lists are private unless the user chooses otherwise. */
     fun createList(name: String, privacy: String = "private") {
         viewModelScope.launch {
-            profileRepository.createList(name, privacy)
-                .onSuccess { loadUserLists(refresh = true) }
-                .onFailure { _message.value = it.userMessage() }
+            profileRepository.createList(name.trim(), privacy)
+                .onSuccess {
+                    _message.value = "Created “${name.trim()}”."
+                    loadUserLists(refresh = true)
+                }
+                .onFailure { _message.value = "Couldn't create the list. ${it.userMessage()}" }
         }
     }
-    
-    fun deleteList(listId: String) {
+
+    fun deleteList(list: UserList) {
         viewModelScope.launch {
-            profileRepository.deleteList(listId).onFailure { _message.value = it.userMessage() }
-            loadUserLists(refresh = true)
+            profileRepository.deleteList(list.id)
+                .onSuccess {
+                    if (_selectedList.value?.id == list.id) closeList()
+                    _message.value = "Deleted “${list.nama}”."
+                    loadUserLists(refresh = true)
+                }
+                .onFailure { _message.value = "Couldn't delete the list. ${it.userMessage()}" }
         }
     }
-    
-    fun renameList(listId: String, newName: String) {
+
+    fun renameList(list: UserList, newName: String) {
         viewModelScope.launch {
-            profileRepository.renameList(listId, newName).onFailure { _message.value = it.userMessage() }
-            loadUserLists(refresh = true)
+            profileRepository.renameList(list.id, newName.trim())
+                .onSuccess {
+                    if (_selectedList.value?.id == list.id) _selectedList.value = list.copy(nama = newName.trim())
+                    loadUserLists(refresh = true)
+                }
+                .onFailure { _message.value = "Couldn't rename the list. ${it.userMessage()}" }
         }
     }
-    
+
     fun editReview(titleId: Long, content: String) {
         viewModelScope.launch {
             profileRepository.submitReview(titleId.toString(), content)
-                .onSuccess { loadReviews(refresh = true) }
-                .onFailure { _message.value = it.userMessage() }
+                .onSuccess {
+                    _message.value = "Review saved."
+                    loadReviews(refresh = true)
+                }
+                .onFailure { _message.value = "Couldn't save your review. ${it.userMessage()}" }
         }
     }
-    
+
     fun deleteReview(titleId: Long) {
         viewModelScope.launch {
             profileRepository.deleteReview(titleId.toString())
-                .onSuccess { loadReviews(refresh = true) }
-                .onFailure { _message.value = it.userMessage() }
+                .onSuccess {
+                    _message.value = "Review deleted."
+                    loadReviews(refresh = true)
+                }
+                .onFailure { _message.value = "Couldn't delete your review. ${it.userMessage()}" }
         }
     }
 
@@ -217,11 +398,20 @@ class ListsViewModel @Inject constructor(
 
     private fun <T> PagingState<T>.toPageState() = PageState(
         items = items,
-        hasMore = !endReached,
-        isLoading = isLoadingFirstPage || isLoadingMore,
+        // Also while the next page loads after a first page with nothing to show (all filtered out).
+        isLoading = items.isEmpty() && (isLoadingFirstPage || isLoadingMore),
+        isLoadingMore = isLoadingMore && items.isNotEmpty(),
         isRefreshing = isRefreshing,
-        error = error?.userMessage()
+        loaded = loaded || endReached,
+        canLoadMore = canLoadMore,
+        error = firstPageError,
+        loadMoreError = loadMoreError
     )
+
+    private companion object {
+        const val KEY_TAB = "lists_tab"
+        const val KEY_LIST = "lists_open"
+    }
 }
 
 // ─────────────────────────────────────────────
@@ -236,31 +426,70 @@ private enum class ListTab(val label: String) {
     LISTS("Lists")
 }
 
+/** The site's list privacy values and how they read. */
+private val PrivacyOptions = listOf(
+    "private" to "Private (only you)",
+    "link" to "Anyone with the link",
+    "public" to "Public"
+)
+
+private fun privacyLabel(privacy: String?): String = when (privacy) {
+    "link" -> "Anyone with the link"
+    "public" -> "Public"
+    else -> "Private"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ListsScreen(
     onTitleClick: (Long) -> Unit,
     viewModel: ListsViewModel = hiltViewModel()
 ) {
-    var selectedTab by viewModel::selectedTab
     val tabs = ListTab.entries
-    
-    // Load data when tab selected
-    LaunchedEffect(selectedTab) {
-        when (tabs[selectedTab]) {
-            ListTab.WATCHLIST -> if (viewModel.watchlist.value.items.isEmpty() && !viewModel.watchlist.value.isLoading) viewModel.loadWatchlist()
-            ListTab.SEEN -> if (viewModel.seenList.value.items.isEmpty() && !viewModel.seenList.value.isLoading) viewModel.loadSeenList()
-            ListTab.RATED -> if (viewModel.rated.value.items.isEmpty() && !viewModel.rated.value.isLoading) viewModel.loadRated()
-            ListTab.REVIEWS -> if (viewModel.reviews.value.items.isEmpty() && !viewModel.reviews.value.isLoading) viewModel.loadReviews()
-            ListTab.LISTS -> if (viewModel.userLists.value.items.isEmpty() && !viewModel.userLists.value.isLoading) viewModel.loadUserLists()
+    val selectedTab = viewModel.selectedTab.coerceIn(0, tabs.lastIndex)
+    val selectedList by viewModel.selectedList.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Each list keeps its scroll position while switching sub-tabs.
+    val watchGrid = rememberLazyGridState()
+    val seenGrid = rememberLazyGridState()
+    val ratedGrid = rememberLazyGridState()
+    val listGrid = rememberLazyGridState()
+    val reviewsList = rememberLazyListState()
+
+    LaunchedEffect(selectedTab) { viewModel.ensureLoaded(selectedTab) }
+
+    // Messages from the site (e.g. "Maximum of 10 share lists allowed") and confirmations.
+    LaunchedEffect(viewModel, snackbarHostState) {
+        viewModel.message.filterNotNull().collectLatest { text ->
+            viewModel.messageShown()
+            snackbarHostState.showSnackbar(text)
         }
     }
-    
+
+    // Back closes the opened list first (system and predictive Back).
+    BackHandler(enabled = selectedList != null) { viewModel.closeList() }
+
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = ScreenInsets.content,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("My Lists") },
+                title = {
+                    Text(
+                        text = selectedList?.nama ?: "My Lists",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    if (selectedList != null) {
+                        IconButton(onClick = { viewModel.closeList() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to your lists")
+                        }
+                    }
+                },
+                windowInsets = ScreenInsets.topBar,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
                 )
@@ -272,78 +501,137 @@ fun ListsScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            // Tab row
-            ScrollableTabRow(
-                selectedTabIndex = selectedTab,
-                edgePadding = 0.dp,
-                containerColor = MaterialTheme.colorScheme.background,
-                contentColor = MaterialTheme.colorScheme.primary,
-                divider = { HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant) }
-            ) {
-                tabs.forEachIndexed { index, tab ->
-                    Tab(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        text = {
-                            Text(
-                                text = tab.label,
-                                fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                    )
-                }
+            val openList = selectedList
+            if (openList != null) {
+                val itemsState by viewModel.selectedListItems.collectAsStateWithLifecycle()
+                ListDetail(
+                    list = openList,
+                    itemsState = itemsState,
+                    gridState = listGrid,
+                    onTitleClick = onTitleClick,
+                    onRetry = { viewModel.loadListItems(openList.id) },
+                    onRefresh = { viewModel.loadListItems(openList.id, refresh = true) }
+                )
+            } else {
+                ListTabs(
+                    viewModel = viewModel,
+                    tabs = tabs,
+                    selectedTab = selectedTab,
+                    watchGrid = watchGrid,
+                    seenGrid = seenGrid,
+                    ratedGrid = ratedGrid,
+                    reviewsList = reviewsList,
+                    onTitleClick = onTitleClick
+                )
             }
-            
-            // Tab content
-            when (tabs[selectedTab]) {
-                ListTab.WATCHLIST -> {
-                    val state by viewModel.watchlist.collectAsState()
-                    ProfileTitleGrid(
-                        state = state,
-                        onTitleClick = onTitleClick,
-                        onLoadMore = { viewModel.loadWatchlist() },
-                        onRefresh = { viewModel.loadWatchlist(refresh = true) }
-                    )
-                }
-                ListTab.SEEN -> {
-                    val state by viewModel.seenList.collectAsState()
-                    ProfileTitleGrid(
-                        state = state,
-                        onTitleClick = onTitleClick,
-                        onLoadMore = { viewModel.loadSeenList() },
-                        onRefresh = { viewModel.loadSeenList(refresh = true) }
-                    )
-                }
-                ListTab.RATED -> {
-                    val state by viewModel.rated.collectAsState()
-                    ProfileTitleGrid(
-                        state = state,
-                        onTitleClick = onTitleClick,
-                        onLoadMore = { viewModel.loadRated() },
-                        onRefresh = { viewModel.loadRated(refresh = true) },
-                        showRatingBadge = true
-                    )
-                }
-                ListTab.REVIEWS -> {
-                    val state by viewModel.reviews.collectAsState()
-                    ReviewsList(
-                        state = state,
-                        onTitleClick = onTitleClick,
-                        onLoadMore = { viewModel.loadReviews() },
-                        onRefresh = { viewModel.loadReviews(refresh = true) },
-                        onEditReview = { titleId, content -> viewModel.editReview(titleId, content) },
-                        onDeleteReview = { titleId -> viewModel.deleteReview(titleId) }
-                    )
-                }
-                ListTab.LISTS -> {
-                    val state by viewModel.userLists.collectAsState()
-                    CustomListsTab(
-                        state = state,
-                        viewModel = viewModel,
-                        onTitleClick = onTitleClick,
-                        onRefresh = { viewModel.loadUserLists(refresh = true) }
-                    )
-                }
+        }
+    }
+}
+
+/** The sub-tabs (Watchlist, Seen, Rated, Reviews, Lists) and the one selected. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ListTabs(
+    viewModel: ListsViewModel,
+    tabs: List<ListTab>,
+    selectedTab: Int,
+    watchGrid: LazyGridState,
+    seenGrid: LazyGridState,
+    ratedGrid: LazyGridState,
+    reviewsList: LazyListState,
+    onTitleClick: (Long) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        PrimaryScrollableTabRow(
+            selectedTabIndex = selectedTab,
+            edgePadding = 8.dp,
+            containerColor = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.primary
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                Tab(
+                    selected = selectedTab == index,
+                    onClick = { viewModel.selectedTab = index },
+                    text = {
+                        Text(
+                            text = tab.label,
+                            fontWeight = if (selectedTab == index) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    selectedContentColor = MaterialTheme.colorScheme.primary,
+                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        when (tabs[selectedTab]) {
+            ListTab.WATCHLIST -> {
+                val state by viewModel.watchlist.collectAsStateWithLifecycle()
+                ProfileTitleGrid(
+                    state = state,
+                    gridState = watchGrid,
+                    emptyTitle = "Your watchlist is empty",
+                    emptyMessage = "Add titles to your watchlist from their page.",
+                    onTitleClick = onTitleClick,
+                    onLoadMore = { viewModel.loadWatchlist() },
+                    onRefresh = { viewModel.loadWatchlist(refresh = true) },
+                    onRetry = { viewModel.retryWatchlist() }
+                )
+            }
+            ListTab.SEEN -> {
+                val state by viewModel.seenList.collectAsStateWithLifecycle()
+                ProfileTitleGrid(
+                    state = state,
+                    gridState = seenGrid,
+                    emptyTitle = "Nothing marked as seen yet",
+                    emptyMessage = "Mark titles you've watched on their page.",
+                    onTitleClick = onTitleClick,
+                    onLoadMore = { viewModel.loadSeenList() },
+                    onRefresh = { viewModel.loadSeenList(refresh = true) },
+                    onRetry = { viewModel.retrySeenList() }
+                )
+            }
+            ListTab.RATED -> {
+                val state by viewModel.rated.collectAsStateWithLifecycle()
+                ProfileTitleGrid(
+                    state = state,
+                    gridState = ratedGrid,
+                    emptyTitle = "No ratings yet",
+                    emptyMessage = "Like, dislike or rate titles on their page.",
+                    onTitleClick = onTitleClick,
+                    onLoadMore = { viewModel.loadRated() },
+                    onRefresh = { viewModel.loadRated(refresh = true) },
+                    onRetry = { viewModel.retryRated() },
+                    showRatingBadge = true
+                )
+            }
+            ListTab.REVIEWS -> {
+                val state by viewModel.reviews.collectAsStateWithLifecycle()
+                ReviewsList(
+                    state = state,
+                    listState = reviewsList,
+                    onTitleClick = onTitleClick,
+                    onLoadMore = { viewModel.loadReviews() },
+                    onRefresh = { viewModel.loadReviews(refresh = true) },
+                    onRetry = { viewModel.retryReviews() },
+                    onEditReview = { titleId, content -> viewModel.editReview(titleId, content) },
+                    onDeleteReview = { titleId -> viewModel.deleteReview(titleId) }
+                )
+            }
+            ListTab.LISTS -> {
+                val state by viewModel.userLists.collectAsStateWithLifecycle()
+                val defaultShareId by viewModel.defaultShareListId.collectAsStateWithLifecycle()
+                CustomListsTab(
+                    state = state,
+                    defaultShareId = defaultShareId,
+                    onOpen = { viewModel.openList(it) },
+                    onCreate = { name, privacy -> viewModel.createList(name, privacy) },
+                    onDelete = { viewModel.deleteList(it) },
+                    onRename = { list, name -> viewModel.renameList(list, name) },
+                    onSetDefault = { list, makeDefault -> viewModel.setDefaultShareList(list, makeDefault) },
+                    onRefresh = { viewModel.loadUserLists(refresh = true) },
+                    onRetry = { viewModel.loadUserLists() }
+                )
             }
         }
     }
@@ -357,88 +645,66 @@ fun ListsScreen(
 @Composable
 private fun ProfileTitleGrid(
     state: PageState<ProfileTitleItem>,
+    gridState: LazyGridState,
+    emptyTitle: String,
+    emptyMessage: String,
     onTitleClick: (Long) -> Unit,
     onLoadMore: () -> Unit,
     onRefresh: () -> Unit,
+    onRetry: () -> Unit,
     showRatingBadge: Boolean = false
 ) {
+    LoadMoreEffect(
+        state = gridState,
+        itemCount = state.items.size,
+        canLoadMore = state.canLoadMore,
+        onLoadMore = onLoadMore
+    )
+
     when {
-        state.isLoading && state.items.isEmpty() -> {
+        state.isLoading || (!state.loaded && state.error == null && state.items.isEmpty()) -> {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
         }
-        state.error != null && state.items.isEmpty() -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Failed to load", color = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = onRefresh) { Text("Retry") }
-                }
-            }
-        }
-        state.items.isEmpty() && !state.isLoading -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "No titles yet",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        state.error != null -> {
+            ErrorScreen(message = getErrorMessage(state.error), onRetry = onRetry)
         }
         else -> {
-            val gridState = rememberLazyGridState()
-            // The latest state, not the one of the first composition (or paging stops after page 2).
-            val currentState by rememberUpdatedState(state)
-            
-            // Pagination trigger
-            val shouldLoadMore by remember {
-                derivedStateOf {
-                    val lastVisibleItem = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    lastVisibleItem >= currentState.items.size - 6 && currentState.hasMore && !currentState.isLoading
-                }
-            }
-            LaunchedEffect(shouldLoadMore) {
-                if (shouldLoadMore) onLoadMore()
-            }
-            
             PullToRefreshBox(
                 isRefreshing = state.isRefreshing,
                 onRefresh = onRefresh,
                 modifier = Modifier.fillMaxSize()
             ) {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 110.dp),
-                    state = gridState,
-                    contentPadding = PaddingValues(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(state.items, key = { it.id }) { item ->
-                        ProfileTitleCard(
-                            item = item,
-                            onClick = { onTitleClick(item.id) },
-                            showRatingBadge = showRatingBadge
-                        )
-                    }
-                    
-                    // Loading indicator at bottom
-                    if (state.isLoading && state.items.isNotEmpty()) {
-                        item {
-                            Box(
-                                Modifier.fillMaxWidth().padding(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                if (state.isEmpty) {
+                    EmptyState(
+                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                        title = emptyTitle,
+                        message = emptyMessage
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = PosterGridColumns,
+                        state = gridState,
+                        contentPadding = PaddingValues(Dimens.ScreenPadding),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(state.items, key = { it.id }, contentType = { "title" }) { item ->
+                            ProfileTitleCard(
+                                item = item,
+                                onClick = { onTitleClick(item.id) },
+                                showRatingBadge = showRatingBadge
+                            )
+                        }
+                        if (state.isLoadingMore || state.loadMoreError != null) {
+                            item(key = "footer", span = { GridItemSpan(maxLineSpan) }, contentType = "footer") {
+                                LoadMoreFooter(
+                                    isLoading = state.isLoadingMore,
+                                    error = state.loadMoreError,
+                                    onRetry = onRetry
+                                )
                             }
                         }
                     }
@@ -454,94 +720,77 @@ private fun ProfileTitleCard(
     onClick: () -> Unit,
     showRatingBadge: Boolean = false
 ) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Column {
-            Box {
-                AsyncImage(
-                    model = item.posterPathSmall ?: item.posterPath,
-                    contentDescription = item.nama,
-                    contentScale = ContentScale.Crop,
+    val voteDir = item.tagData // "up" or "down"
+    val stars = item.starRating?.takeIf { it > 0 }
+    val hasVote = voteDir == "up" || voteDir == "down"
+    val showBadge = showRatingBadge && (hasVote || stars != null)
+    val rating = if (showBadge) {
+        listOfNotNull(
+            when (voteDir) {
+                "up" -> "liked"
+                "down" -> "disliked"
+                else -> null
+            },
+            stars?.let { "rated $it out of 5" }
+        ).joinToString(", ")
+    } else {
+        null
+    }
+
+    PosterCard(
+        posterUrl = item.posterUrl,
+        label = item.displayTitle,
+        onClick = onClick,
+        stateDescription = rating,
+        badge = if (showBadge) {
+            {
+                RatingBadge(
+                    voteDir = voteDir,
+                    stars = stars,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                        .background(CardBackground)
-                )
-                
-                // Rating badge: show vote direction (thumbs) and/or star rating
-                if (showRatingBadge) {
-                    val voteDir = item.tagData // "up" or "down"
-                    val hasStar = item.starRating != null && item.starRating > 0
-                    val hasVote = voteDir == "up" || voteDir == "down"
-                    
-                    if (hasVote || hasStar) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(4.dp)
-                                .background(
-                                    Color(0xCC000000),
-                                    RoundedCornerShape(4.dp)
-                                )
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (hasVote) {
-                                    Icon(
-                                        imageVector = if (voteDir == "up") Icons.Default.ThumbUp else Icons.Default.ThumbDown,
-                                        contentDescription = voteDir,
-                                        modifier = Modifier.size(12.dp),
-                                        tint = if (voteDir == "up") Color(0xFF4CAF50) else Color(0xFFE53935)
-                                    )
-                                }
-                                if (hasVote && hasStar) {
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                if (hasStar) {
-                                    if (voteDir == "down") {
-                                        Text("💩", style = MaterialTheme.typography.labelSmall)
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Star,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(12.dp),
-                                            tint = Color(0xFFFFD700)
-                                        )
-                                    }
-                                    Spacer(Modifier.width(2.dp))
-                                    Text(
-                                        text = "${item.starRating}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            
-            // Title text
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(CardBackground)
-                    .padding(6.dp)
-            ) {
-                Text(
-                    text = item.displayTitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
                 )
             }
+        } else {
+            null
+        }
+    )
+}
+
+/** Thumb up/down and the star rating, drawn over a poster (TalkBack hears it from the card). */
+@Composable
+private fun RatingBadge(voteDir: String?, stars: Int?, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .background(PosterScrim, RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .clearAndSetSemantics {},
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (voteDir == "up" || voteDir == "down") {
+            Icon(
+                imageVector = if (voteDir == "up") Icons.Filled.ThumbUp else Icons.Filled.ThumbDown,
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                tint = if (voteDir == "up") ThumbUpGreen else ThumbDownRed
+            )
+        }
+        if (stars != null) {
+            if (voteDir == "up" || voteDir == "down") Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Filled.Star,
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                // A disliked title's stars say how bad it is (the website shows them differently too).
+                tint = if (voteDir == "down") ThumbDownRed else StarGold
+            )
+            Spacer(Modifier.width(2.dp))
+            Text(
+                text = "$stars",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }
@@ -554,86 +803,72 @@ private fun ProfileTitleCard(
 @Composable
 private fun ReviewsList(
     state: PageState<ReviewItem>,
+    listState: LazyListState,
     onTitleClick: (Long) -> Unit,
     onLoadMore: () -> Unit,
     onRefresh: () -> Unit,
+    onRetry: () -> Unit,
     onEditReview: (Long, String) -> Unit,
     onDeleteReview: (Long) -> Unit
 ) {
+    LoadMoreEffect(
+        state = listState,
+        itemCount = state.items.size,
+        canLoadMore = state.canLoadMore,
+        onLoadMore = onLoadMore
+    )
+
     when {
-        state.isLoading && state.items.isEmpty() -> {
+        state.isLoading || (!state.loaded && state.error == null && state.items.isEmpty()) -> {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
         }
-        state.error != null && state.items.isEmpty() -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Failed to load", color = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = onRefresh) { Text("Retry") }
-                }
-            }
-        }
-        state.items.isEmpty() && !state.isLoading -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Default.RateReview,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "No reviews yet",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        state.error != null -> {
+            ErrorScreen(message = getErrorMessage(state.error), onRetry = onRetry)
         }
         else -> {
-            val listState = rememberLazyListState()
-            // The latest state, not the one of the first composition (or paging stops after page 2).
-            val currentState by rememberUpdatedState(state)
-            
-            val shouldLoadMore by remember {
-                derivedStateOf {
-                    val lastVisibleItem = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    lastVisibleItem >= currentState.items.size - 3 && currentState.hasMore && !currentState.isLoading
-                }
-            }
-            LaunchedEffect(shouldLoadMore) {
-                if (shouldLoadMore) onLoadMore()
-            }
-            
             PullToRefreshBox(
                 isRefreshing = state.isRefreshing,
                 onRefresh = onRefresh,
                 modifier = Modifier.fillMaxSize()
             ) {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(state.items) { review ->
-                        ReviewCard(
-                            review = review,
-                            onTitleClick = onTitleClick,
-                            onEditReview = onEditReview,
-                            onDeleteReview = onDeleteReview
-                        )
-                    }
-                    
-                    if (state.isLoading && state.items.isNotEmpty()) {
-                        item {
-                            Box(
-                                Modifier.fillMaxWidth().padding(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                if (state.isEmpty) {
+                    EmptyState(
+                        icon = Icons.Outlined.RateReview,
+                        title = "No reviews yet",
+                        message = "Write a review on any title's page."
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(Dimens.ScreenPadding),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(
+                            state.items,
+                            key = { it.title?.id ?: it.hashCode().toLong() },
+                            contentType = { "review" }
+                        ) { review ->
+                            ReviewCard(
+                                review = review,
+                                onTitleClick = onTitleClick,
+                                onEditReview = onEditReview,
+                                onDeleteReview = onDeleteReview,
+                                modifier = Modifier
+                                    .widthIn(max = Dimens.MaxContentWidth)
+                                    .fillMaxWidth()
+                            )
+                        }
+                        if (state.isLoadingMore || state.loadMoreError != null) {
+                            item(key = "footer", contentType = "footer") {
+                                LoadMoreFooter(
+                                    isLoading = state.isLoadingMore,
+                                    error = state.loadMoreError,
+                                    onRetry = onRetry
+                                )
                             }
                         }
                     }
@@ -648,81 +883,77 @@ private fun ReviewCard(
     review: ReviewItem,
     onTitleClick: (Long) -> Unit,
     onEditReview: (Long, String) -> Unit,
-    onDeleteReview: (Long) -> Unit
+    onDeleteReview: (Long) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val titleInfo = review.title ?: return
-    var showEditDialog by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    var showEditDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    val locale = LocalConfiguration.current.locales[0]
     val dateText = remember(review.tima, locale) {
         review.tima?.let {
             try {
                 SimpleDateFormat("MMM d, yyyy", locale).format(Date(it * 1000))
-            } catch (_: Exception) { null }
+            } catch (_: Exception) {
+                null
+            }
         }
     }
-    
+    val name = titleInfo.nama ?: "Unknown"
+
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
         ),
         shape = RoundedCornerShape(12.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onTitleClick(titleInfo.id) }
-                .padding(12.dp)
+                .clickable(role = Role.Button, onClickLabel = "Open $name") { onTitleClick(titleInfo.id) }
+                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)
         ) {
-            // Poster
-            AsyncImage(
-                model = titleInfo.posterPathSmall ?: titleInfo.posterPath,
-                contentDescription = titleInfo.nama,
-                contentScale = ContentScale.Crop,
+            PosterImage(
+                url = titleInfo.posterUrl,
                 modifier = Modifier
                     .width(60.dp)
                     .height(90.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(CardBackground)
             )
-            
+
             Spacer(Modifier.width(12.dp))
-            
+
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = titleInfo.nama ?: "Unknown",
+                        text = name,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { heading() }
                     )
-                    IconButton(
-                        onClick = { showEditDialog = true },
-                        modifier = Modifier.size(28.dp)
-                    ) {
+                    IconButton(onClick = { showEditDialog = true }) {
                         Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit review",
-                            modifier = Modifier.size(16.dp),
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Edit your review of $name",
+                            modifier = Modifier.size(20.dp),
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
-                    IconButton(
-                        onClick = { showDeleteConfirm = true },
-                        modifier = Modifier.size(28.dp)
-                    ) {
+                    IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Delete review",
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = "Delete your review of $name",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.error
                         )
                     }
                 }
-                
+
                 if (dateText != null) {
                     Text(
                         text = dateText,
@@ -730,25 +961,25 @@ private fun ReviewCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                
+
                 Spacer(Modifier.height(6.dp))
-                
+
                 Text(
-                    text = review.content ?: "",
+                    text = review.content.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(end = 8.dp)
                 )
             }
         }
     }
-    
-    // Edit dialog
+
     if (showEditDialog) {
         EditReviewDialog(
-            currentContent = review.content ?: "",
-            titleName = titleInfo.nama ?: "Unknown",
+            currentContent = review.content.orEmpty(),
+            titleName = name,
             onDismiss = { showEditDialog = false },
             onSave = { newContent ->
                 onEditReview(titleInfo.id, newContent)
@@ -756,13 +987,12 @@ private fun ReviewCard(
             }
         )
     }
-    
-    // Delete confirmation
+
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Delete Review") },
-            text = { Text("Delete your review for \"${titleInfo.nama}\"?") },
+            title = { Text("Delete review") },
+            text = { Text("Delete your review of “$name”?") },
             confirmButton = {
                 TextButton(onClick = {
                     onDeleteReview(titleInfo.id)
@@ -785,11 +1015,11 @@ private fun EditReviewDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
-    var text by remember { mutableStateOf(currentContent) }
-    
+    var text by rememberSaveable { mutableStateOf(currentContent) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Review") },
+        title = { Text("Edit review") },
         text = {
             Column {
                 Text(
@@ -804,13 +1034,13 @@ private fun EditReviewDialog(
                     label = { Text("Your review") },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp),
-                    maxLines = 10
+                        .heightIn(min = 140.dp, max = 260.dp),
+                    isError = text.length > 5000
                 )
                 Text(
                     text = "${text.length} / 5000",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (text.length > 5000) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.End)
                 )
             }
@@ -835,53 +1065,35 @@ private fun EditReviewDialog(
 @Composable
 private fun CustomListsTab(
     state: PageState<UserList>,
-    viewModel: ListsViewModel,
-    onTitleClick: (Long) -> Unit,
-    onRefresh: () -> Unit
+    defaultShareId: String?,
+    onOpen: (UserList) -> Unit,
+    onCreate: (String, String) -> Unit,
+    onDelete: (UserList) -> Unit,
+    onRename: (UserList, String) -> Unit,
+    onSetDefault: (UserList, Boolean) -> Unit,
+    onRefresh: () -> Unit,
+    onRetry: () -> Unit
 ) {
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var selectedList by remember { mutableStateOf<UserList?>(null) }
-    
-    // Create list dialog
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+
     if (showCreateDialog) {
         CreateListDialog(
             onDismiss = { showCreateDialog = false },
             onCreate = { name, privacy ->
-                viewModel.createList(name, privacy)
+                onCreate(name, privacy)
                 showCreateDialog = false
             }
         )
     }
-    
-    // Selected list detail view
-    if (selectedList != null) {
-        val itemsState by viewModel.selectedListItems.collectAsState()
-        ListDetailSheet(
-            list = selectedList!!,
-            itemsState = itemsState,
-            onTitleClick = { id ->
-                selectedList = null
-                onTitleClick(id)
-            },
-            onDismiss = { selectedList = null }
-        )
-        return
-    }
-    
+
     when {
-        state.isLoading && state.items.isEmpty() -> {
+        state.isLoading || (!state.loaded && state.error == null && state.items.isEmpty()) -> {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
         }
-        state.error != null && state.items.isEmpty() -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Failed to load", color = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = onRefresh) { Text("Retry") }
-                }
-            }
+        state.error != null -> {
+            ErrorScreen(message = getErrorMessage(state.error), onRetry = onRetry)
         }
         else -> {
             PullToRefreshBox(
@@ -890,59 +1102,64 @@ private fun CustomListsTab(
                 modifier = Modifier.fillMaxSize()
             ) {
                 LazyColumn(
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(Dimens.ScreenPadding),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    // Create button
-                    item {
+                    item(key = "create", contentType = "create") {
                         OutlinedButton(
                             onClick = { showCreateDialog = true },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .widthIn(max = Dimens.MaxContentWidth)
+                                .fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Create New List")
+                            Text("Create new list")
                         }
-                        Spacer(Modifier.height(4.dp))
                     }
-                    
-                    if (state.items.isEmpty() && !state.isLoading) {
-                        item {
-                            Box(
-                                Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                                contentAlignment = Alignment.Center
+
+                    if (state.items.isEmpty()) {
+                        item(key = "empty", contentType = "empty") {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(vertical = 48.dp)
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(
-                                        imageVector = Icons.Default.FolderOpen,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(64.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                                    )
-                                    Spacer(Modifier.height(12.dp))
-                                    Text(
-                                        "No custom lists yet",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(64.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    "No lists yet",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Make a list to collect and share titles.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
-                    
-                    items(state.items, key = { it.id }) { list ->
-                        val defaultShareId by viewModel.defaultShareListId.collectAsState()
+
+                    items(state.items, key = { it.id }, contentType = { "list" }) { list ->
                         UserListRow(
                             list = list,
                             isDefaultShare = list.id == defaultShareId,
-                            onClick = {
-                                selectedList = list
-                                viewModel.loadListItems(list.id)
-                            },
-                            onDelete = { viewModel.deleteList(list.id) },
-                            onSetDefault = { viewModel.setDefaultShareList(list.id) },
-                            onRename = { newName -> viewModel.renameList(list.id, newName) }
+                            onClick = { onOpen(list) },
+                            onDelete = { onDelete(list) },
+                            onSetDefault = { makeDefault -> onSetDefault(list, makeDefault) },
+                            onRename = { newName -> onRename(list, newName) },
+                            modifier = Modifier
+                                .widthIn(max = Dimens.MaxContentWidth)
+                                .fillMaxWidth()
                         )
                     }
                 }
@@ -954,20 +1171,21 @@ private fun CustomListsTab(
 @Composable
 private fun UserListRow(
     list: UserList,
-    isDefaultShare: Boolean = false,
+    isDefaultShare: Boolean,
     onClick: () -> Unit,
     onDelete: () -> Unit,
-    onSetDefault: () -> Unit = {},
-    onRename: (String) -> Unit = {}
+    onSetDefault: (Boolean) -> Unit,
+    onRename: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
+
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Delete List") },
-            text = { Text("Are you sure you want to delete \"${list.nama}\"?") },
+            title = { Text("Delete list") },
+            text = { Text("Delete “${list.nama}”? The titles in it stay on the site.") },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirm = false
@@ -979,7 +1197,7 @@ private fun UserListRow(
             }
         )
     }
-    
+
     if (showRenameDialog) {
         RenameListDialog(
             currentName = list.nama,
@@ -990,68 +1208,72 @@ private fun UserListRow(
             }
         )
     }
-    
+
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        modifier = modifier,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
         ),
         shape = RoundedCornerShape(12.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .clickable(role = Role.Button, onClickLabel = "Open list", onClick = onClick)
+                .padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
                 contentDescription = null,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(28.dp),
                 tint = MaterialTheme.colorScheme.primary
             )
-            
+
             Spacer(Modifier.width(12.dp))
-            
+
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = list.nama,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = list.privacy ?: "private",
+                    text = if (isDefaultShare) "${privacyLabel(list.privacy)} · Share list" else privacyLabel(list.privacy),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            
-            IconButton(onClick = onSetDefault) {
+
+            IconToggleButton(
+                checked = isDefaultShare,
+                onCheckedChange = onSetDefault
+            ) {
                 Icon(
-                    imageVector = if (isDefaultShare) Icons.Default.Star else Icons.Outlined.StarOutline,
-                    contentDescription = "Set as default share list",
-                    tint = if (isDefaultShare) Color(0xFFFFD700) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.size(20.dp)
+                    imageVector = if (isDefaultShare) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                    contentDescription = "Share list (the list Share adds titles to)",
+                    tint = if (isDefaultShare) StarGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            
+
             IconButton(onClick = { showRenameDialog = true }) {
                 Icon(
-                    imageVector = Icons.Default.Edit,
-                    contentDescription = "Rename list",
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                    modifier = Modifier.size(20.dp)
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = "Rename ${list.nama}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            
+
             IconButton(onClick = { showDeleteConfirm = true }) {
                 Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "Delete list",
-                    tint = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
-                    modifier = Modifier.size(20.dp)
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = "Delete ${list.nama}",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
@@ -1064,16 +1286,16 @@ private fun RenameListDialog(
     onDismiss: () -> Unit,
     onRename: (String) -> Unit
 ) {
-    var name by remember { mutableStateOf(currentName) }
-    
+    var name by rememberSaveable { mutableStateOf(currentName) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Rename List") },
+        title = { Text("Rename list") },
         text = {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("List Name") },
+                label = { Text("List name") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1081,7 +1303,7 @@ private fun RenameListDialog(
         confirmButton = {
             TextButton(
                 onClick = { onRename(name) },
-                enabled = name.isNotBlank() && name != currentName
+                enabled = name.isNotBlank() && name.trim() != currentName
             ) { Text("Rename") }
         },
         dismissButton = {
@@ -1090,37 +1312,57 @@ private fun RenameListDialog(
     )
 }
 
+/** New list: a name and who can see it (private unless the user picks otherwise). */
 @Composable
 private fun CreateListDialog(
     onDismiss: () -> Unit,
     onCreate: (String, String) -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var isPublic by remember { mutableStateOf(true) }
-    
+    var name by rememberSaveable { mutableStateOf("") }
+    var privacy by rememberSaveable { mutableStateOf("private") }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Create New List") },
+        title = { Text("Create new list") },
         text = {
             Column {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("List Name") },
+                    label = { Text("List name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Public list")
-                    Spacer(Modifier.width(8.dp))
-                    Switch(checked = isPublic, onCheckedChange = { isPublic = it })
+                Text(
+                    "Who can see it",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(Modifier.selectableGroup()) {
+                    PrivacyOptions.forEach { (value, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .selectable(
+                                    selected = privacy == value,
+                                    onClick = { privacy = value },
+                                    role = Role.RadioButton
+                                ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = privacy == value, onClick = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(name, if (isPublic) "public" else "private") },
+                onClick = { onCreate(name, privacy) },
                 enabled = name.isNotBlank()
             ) { Text("Create") }
         },
@@ -1130,84 +1372,57 @@ private fun CreateListDialog(
     )
 }
 
+// ─────────────────────────────────────────────
+// One custom list
+// ─────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ListDetailSheet(
+private fun ListDetail(
     list: UserList,
     itemsState: PageState<UserListItem>,
+    gridState: LazyGridState,
     onTitleClick: (Long) -> Unit,
-    onDismiss: () -> Unit
+    onRetry: () -> Unit,
+    onRefresh: () -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+    when {
+        itemsState.isLoading -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
             }
-            Text(
-                text = list.nama,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
         }
-        
-        when {
-            itemsState.isLoading -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            }
-            itemsState.items.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("This list is empty", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 110.dp),
-                    contentPadding = PaddingValues(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(itemsState.items, key = { it.id }) { item ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onTitleClick(item.id) }
-                        ) {
-                            Column {
-                                AsyncImage(
-                                    model = item.posterPathSmall ?: item.posterPath,
-                                    contentDescription = item.nama,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(2f / 3f)
-                                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                                        .background(CardBackground)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(CardBackground)
-                                        .padding(6.dp)
-                                ) {
-                                    Text(
-                                        text = item.displayTitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
+        itemsState.error != null -> {
+            // A failed load is an error with Retry, not an empty list.
+            ErrorScreen(message = getErrorMessage(itemsState.error), onRetry = onRetry)
+        }
+        else -> {
+            PullToRefreshBox(
+                isRefreshing = itemsState.isRefreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (itemsState.items.isEmpty()) {
+                    EmptyState(
+                        icon = Icons.Outlined.FolderOpen,
+                        title = "“${list.nama}” is empty",
+                        message = "Add titles to it from a title's page."
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = PosterGridColumns,
+                        state = gridState,
+                        contentPadding = PaddingValues(Dimens.ScreenPadding),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(itemsState.items, key = { it.id }, contentType = { "title" }) { item ->
+                            PosterCard(
+                                posterUrl = item.posterUrl,
+                                label = item.displayTitle,
+                                onClick = { onTitleClick(item.id) }
+                            )
                         }
                     }
                 }
