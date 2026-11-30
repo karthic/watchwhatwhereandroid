@@ -21,20 +21,27 @@ echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sud
 sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
 
-yes | sdkmanager --licenses > /dev/null || true
-sdkmanager --install emulator platform-tools "$image" > /dev/null
-echo no | avdmanager create avd -n smoke -k "$image" -d pixel_7 --force > /dev/null
+export ANDROID_AVD_HOME="$HOME/.android/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+yes | sdkmanager --licenses > /dev/null 2>&1 || true
+sdkmanager --install emulator platform-tools "$image" | grep -v '^\[' || true
+image_dir="$sdk/system-images/android-36/google_apis/x86_64"
+[[ -d "$image_dir" ]] || { echo "::error::System image not installed: $image_dir"; exit 1; }
+echo no | avdmanager create avd -n smoke -k "$image" --force
+emulator -list-avds
 
 emulator -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
   -camera-back none -camera-front none -memory 4096 > "$out/emulator.log" 2>&1 &
+emu_pid=$!
 
-adb wait-for-device
+timeout 300 adb wait-for-device || { echo "::error::No emulator device after 5 minutes"; tail -40 "$out/emulator.log"; exit 1; }
 booted=""
 for _ in $(seq 1 120); do
-  if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then booted=1; break; fi
+  kill -0 "$emu_pid" 2>/dev/null || { echo "::error::The emulator exited"; tail -40 "$out/emulator.log"; exit 1; }
+  if [[ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then booted=1; break; fi
   sleep 5
 done
-[[ -n "$booted" ]] || { echo "::error::Emulator did not boot"; exit 1; }
+[[ -n "$booted" ]] || { echo "::error::Emulator did not boot in 10 minutes"; tail -40 "$out/emulator.log"; exit 1; }
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
@@ -46,7 +53,7 @@ adb logcat -c
 shot() { adb exec-out screencap -p > "$out/$1.png" || true; }
 
 # 1) Cold start against the live site.
-adb shell am start -W -n "$pkg/com.watchwhatwhere.app.MainActivity" | tee "$out/start.txt"
+timeout 120 adb shell am start -W -n "$pkg/com.watchwhatwhere.app.MainActivity" | tee "$out/start.txt"
 sleep 20
 shot 01-home
 
@@ -60,7 +67,7 @@ fi
 if [[ -f "$test_apk" ]]; then
   adb install -r -t "$test_apk"
   set +e
-  adb shell am instrument -w -r -e clearPackageData false \
+  timeout 1200 adb shell am instrument -w -r -e clearPackageData false \
     "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/instrument.txt"
   set -e
   if grep -qE "FAILURES!!!|Process crashed|INSTRUMENTATION_FAILED|shortMsg=" "$out/instrument.txt"; then
