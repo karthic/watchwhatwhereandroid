@@ -62,6 +62,7 @@ import com.watchwhatwhere.app.data.repository.WebHandoff
 import com.watchwhatwhere.app.data.repository.accountKey
 import com.watchwhatwhere.app.ui.SiteLinks
 import com.watchwhatwhere.app.ui.openWebPage
+import com.watchwhatwhere.app.ui.screens.AboutScreen
 import com.watchwhatwhere.app.ui.screens.AccountScreen
 import com.watchwhatwhere.app.ui.screens.ArtistScreen
 import com.watchwhatwhere.app.ui.screens.BrowseScreen
@@ -110,6 +111,8 @@ sealed class Screen(val route: String) {
     }
     object ProviderPrefs : Screen("provider_prefs")
     object Providers : Screen("providers")
+    /** About & Legal (app version, TMDB attribution, legal pages): signed in or not. */
+    object About : Screen("about")
 }
 
 private data class Tab(
@@ -399,11 +402,22 @@ private fun AppNavHost(
         }
 
         composable(Screen.Login.route) {
-            LoginScreen()
+            LoginScreen(onAboutClick = { navController.navigate(Screen.About.route) })
         }
 
         composable(Screen.LoginAndReturn.route) {
-            LoginScreen()
+            LoginScreen(onAboutClick = { navController.navigate(Screen.About.route) })
+        }
+
+        composable(Screen.About.route) {
+            AboutScreen(
+                onBackClick = { navController.popBackStack() },
+                onRequestDeletion = {
+                    // Signed in on the site in the browser tab, like the Account screen's row.
+                    if (authState is AuthState.Authenticated) openSignedIn(SiteLinks.REQUEST_DELETION_PATH)
+                    else openWeb(SiteLinks.requestDeletion)
+                }
+            )
         }
 
         composable(Screen.Providers.route) {
@@ -432,7 +446,8 @@ private fun AppNavHost(
                     onRequestDeletion = { openSignedIn(SiteLinks.REQUEST_DELETION_PATH) },
                     onHelp = { openWeb(SiteLinks.contact) },
                     onPrivacy = { openWeb(SiteLinks.privacy) },
-                    onTerms = { openWeb(SiteLinks.terms) }
+                    onTerms = { openWeb(SiteLinks.terms) },
+                    onAbout = { navController.navigate(Screen.About.route) }
                 )
                 AuthState.Unknown -> SessionCheckProgress()
                 AuthState.Unauthenticated -> RedirectToSignIn(navController, entry)

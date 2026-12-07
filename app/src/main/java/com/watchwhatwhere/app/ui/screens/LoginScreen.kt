@@ -6,7 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -181,9 +182,11 @@ private suspend fun requestGoogleIdToken(context: Context, serverClientId: Strin
 /**
  * Sign-in screen. Google uses the system sheet when it can; every provider (and Google as a
  * fallback) can sign in through the website in a secure browser tab. No provider SDKs.
+ * [onAboutClick] opens About & Legal (the footer's About).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
+fun LoginScreen(onAboutClick: () -> Unit, viewModel: LoginViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val webSignIn = LocalWebSignInLauncher.current
     val signingIn by viewModel.signingIn.collectAsState()
@@ -272,10 +275,12 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel()) {
                     )
 
                     Spacer(Modifier.height(24.dp))
-                    Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    // Wraps onto a second line at large font sizes instead of squeezing the labels.
+                    FlowRow(horizontalArrangement = Arrangement.Center, verticalArrangement = Arrangement.Center) {
                         TextButton(onClick = { context.openWebPage(SiteLinks.terms) }) { Text("Terms") }
                         TextButton(onClick = { context.openWebPage(SiteLinks.privacy) }) { Text("Privacy") }
                         TextButton(onClick = { context.openWebPage(SiteLinks.contact) }) { Text("Help") }
+                        TextButton(onClick = onAboutClick) { Text("About") }
                     }
                     Text(
                         text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
