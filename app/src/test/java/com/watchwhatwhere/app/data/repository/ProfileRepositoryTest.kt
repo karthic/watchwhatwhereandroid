@@ -40,10 +40,29 @@ class ProfileRepositoryTest {
         }
     ) as WatchWhatWhereApi
 
+    /**
+     * What the session check after an empty reply finds: by default that the session ended
+     * (the real one is AuthRepository, tested in SessionChecksTest).
+     */
+    private var sessionAnswer: () -> Exception = { NotSignedInException() }
+    private var sessionChecks = 0
+    private val probe = object : SessionProbe {
+        override suspend fun confirmNoSession(): Exception {
+            sessionChecks++
+            return sessionAnswer()
+        }
+    }
+
+    /** Title ids the adult filter blocks. */
+    private var blocked = longArrayOf()
+
     private fun repository() = ProfileRepository(
         api = api,
         json = testJson,
-        adultFilter = AdultFilter(File(tmp.root, "adult.json"), testJson, AdultListSource { _, _ -> emptyList() }),
+        adultFilter = AdultFilter(
+            File(tmp.root, "adult.json"), testJson, AdultListSource { _, _ -> emptyList() }, seed = blocked
+        ),
+        sessionProbe = dagger.Lazy<SessionProbe> { probe },
         context = ContextWrapper(null)
     )
 
@@ -143,6 +162,24 @@ class ProfileRepositoryTest {
         reply = { "" }
         val error = repository().reportReview(1, memberReview, ReviewReportReason.SPAM).exceptionOrNull()
         assertTrue(error is NotSignedInException)
+    }
+
+    @Test
+    fun aReportTheSiteDoesntRunWhileSignedInIsUnavailableNotSignedOut() = runTest {
+        // The c0 outage: func=report answers nothing, but the session check says signed in.
+        reply = { "" }
+        sessionAnswer = { ActionUnavailableException() }
+        val error = repository().reportReview(1, memberReview, ReviewReportReason.SPAM).exceptionOrNull()
+        assertTrue(error is ActionUnavailableException)
+        assertEquals("The site couldn't do that right now. Please try again later.", error?.userMessage())
+        assertEquals(1, sessionChecks)
+    }
+
+    @Test
+    fun aRefusalWithTheSitesMessageNeedsNoSessionCheck() = runTest {
+        reply = { """{"success":false,"error":"List not found"}""" }
+        assertTrue(repository().addToList("5", "12").exceptionOrNull() is ServerMessageException)
+        assertEquals(0, sessionChecks)
     }
 
     @Test

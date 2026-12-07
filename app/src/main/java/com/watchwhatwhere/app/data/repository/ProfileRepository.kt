@@ -19,6 +19,7 @@ import com.watchwhatwhere.app.data.model.UserListItem
 import com.watchwhatwhere.app.data.model.UserListItemsResponse
 import com.watchwhatwhere.app.data.model.UserListsResponse
 import com.watchwhatwhere.app.di.SignOutHook
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -84,14 +86,18 @@ data class ProfileChanges(val tags: Int = 0, val reviews: Int = 0, val lists: In
  * cleared on sign-out through [SignOutHook]) and never logged.
  *
  * Every action reads the site's reply: a refusal (HTTP 200 {"success":false,"error":"..."}, for
- * example the 10-list cap) is a failure carrying the site's message ([ServerMessageException]),
- * and an empty reply (signed out on the site) is a [NotSignedInException].
+ * example the 10-list cap) is a failure carrying the site's message ([ServerMessageException]).
+ * An empty reply (the site's "nobody is signed in") is confirmed with a session check first
+ * ([SessionProbe]): [NotSignedInException] when the session really ended, else
+ * [ActionUnavailableException] (or the check's network error).
  */
 @Singleton
 class ProfileRepository @Inject constructor(
     private val api: WatchWhatWhereApi,
     private val json: Json,
     private val adultFilter: AdultFilter,
+    // Lazy: the session prober (AuthRepository) runs this repository's sign-out hook.
+    private val sessionProbe: Lazy<SessionProbe>,
     @ApplicationContext private val context: Context
 ) : SignOutHook {
     companion object {
@@ -297,9 +303,10 @@ class ProfileRepository @Inject constructor(
 
     /**
      * Report someone's review to the WatchWhatWhere team (func=report). Fails with the site's
-     * message when it refuses (e.g. the daily limit of 20 reports), with [NotSignedInException]
-     * when the site answers nothing (signed out), and with [IllegalArgumentException] for a
-     * review the site couldn't identify ([ReviewReports.canSend]: check it first).
+     * message when it refuses (e.g. the daily limit of 20 reports); when the site answers nothing,
+     * with [NotSignedInException] if the session ended, else [ActionUnavailableException] (the
+     * site isn't taking reports right now); and with [IllegalArgumentException] for a review the
+     * site couldn't identify ([ReviewReports.canSend]: check it first).
      */
     suspend fun reportReview(titleId: Long, review: Review, reason: ReviewReportReason): Result<Unit> = resultOf {
         val fields = ReviewReports.fields(titleId, review, reason)
@@ -336,11 +343,19 @@ class ProfileRepository @Inject constructor(
 
     private suspend fun action(vararg fields: Pair<String, String>) = actionFields(mapOf(*fields))
 
-    /** POST and check the reply (throws the site's refusal). The body is never logged: it is personal. */
-    private suspend fun actionFields(fields: Map<String, String>) = try {
-        SiteJson.actionReply(api.postAction(fields).string())
-    } catch (e: ServerMessageException) {
-        Log.w(TAG, "${fields["func"]}/${fields["do"]} refused")
-        throw e
+    /**
+     * POST and check the reply (throws the site's refusal; an empty reply is confirmed with a
+     * session check, see [SessionProbe]). The body is never logged: it is personal.
+     */
+    private suspend fun actionFields(fields: Map<String, String>): JsonElement {
+        val body = api.postAction(fields).string()
+        return try {
+            SiteJson.actionReply(body)
+        } catch (e: ServerMessageException) {
+            Log.w(TAG, "${fields["func"]}/${fields["do"]} refused")
+            throw e
+        } catch (e: NotSignedInException) {
+            throw sessionProbe.get().confirmNoSession()
+        }
     }
 }

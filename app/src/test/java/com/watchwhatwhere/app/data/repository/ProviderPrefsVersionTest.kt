@@ -58,6 +58,9 @@ class ProviderPrefsVersionTest {
         json = testJson,
         adultFilter = AdultFilter(File(tmp.root, "adult.json"), testJson, AdultListSource { _, _ -> emptyList() }),
         configRepository = MobileConfigRepository(configApi, testJson, ContextWrapper(null)),
+        sessionProbe = object : SessionProbe {
+            override suspend fun confirmNoSession(): Exception = NotSignedInException()
+        },
         appScope = backgroundScope
     )
 

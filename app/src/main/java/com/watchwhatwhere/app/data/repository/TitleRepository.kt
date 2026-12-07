@@ -72,6 +72,7 @@ class TitleRepository @Inject constructor(
     private val json: Json,
     private val adultFilter: AdultFilter,
     private val configRepository: MobileConfigRepository,
+    private val sessionProbe: SessionProbe,
     @ApplicationScope private val appScope: CoroutineScope
 ) {
     private val loader = CachedLoader(cache)
@@ -264,23 +265,34 @@ class TitleRepository @Inject constructor(
 
     /** Set a streaming-service preference ("prio" or "hide"); fails with the site's message when refused. */
     suspend fun setProviderPref(source: String, status: String): Result<Unit> = changingPrefs {
-        SiteJson.actionReply(
-            api.postAction(mapOf("func" to "provpref", "do" to "put", "source" to source, "status" to status)).string()
-        )
+        signedInAction(mapOf("func" to "provpref", "do" to "put", "source" to source, "status" to status))
     }
 
     /** Reset a streaming-service preference to the default. */
     suspend fun deleteProviderPref(source: String): Result<Unit> = changingPrefs {
-        SiteJson.actionReply(api.postAction(mapOf("func" to "provpref", "do" to "del", "source" to source)).string())
+        signedInAction(mapOf("func" to "provpref", "do" to "del", "source" to source))
     }
 
     /** The user's preferences: source -> "prio" | "hide" (empty when none). Never saved on the phone. */
     suspend fun getProviderPrefs(): Result<Map<String, String>> = resultOf {
-        val root = SiteJson.actionReply(api.postAction(mapOf("func" to "provpref", "do" to "get")).string())
+        val root = signedInAction(mapOf("func" to "provpref", "do" to "get"))
         SiteJson.stringMap((root as? JsonObject)?.get("prefs"))
     }
 
     // ── internals ──────────────────────────────────────────────────────────
+
+    /**
+     * A signed-in-only getdata.php POST: the site's refusal is thrown with its message, and an
+     * empty reply is confirmed with a session check first ([SessionProbe]).
+     */
+    private suspend fun signedInAction(fields: Map<String, String>): JsonElement {
+        val body = api.postAction(fields).string()
+        return try {
+            SiteJson.actionReply(body)
+        } catch (e: NotSignedInException) {
+            throw sessionProbe.confirmNoSession()
+        }
+    }
 
     private fun titleKey(titleId: Long) = "title_$titleId"
 

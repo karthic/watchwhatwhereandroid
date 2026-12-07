@@ -1,33 +1,42 @@
 package com.watchwhatwhere.app.ui.navigation
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,10 +47,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavBackStackEntry
@@ -58,9 +71,13 @@ import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.net.ConnectivityObserver
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
+import com.watchwhatwhere.app.data.repository.SessionCheckPolicy
+import com.watchwhatwhere.app.data.repository.UpdateBanner
+import com.watchwhatwhere.app.data.repository.Versions
 import com.watchwhatwhere.app.data.repository.WebHandoff
 import com.watchwhatwhere.app.data.repository.accountKey
 import com.watchwhatwhere.app.ui.SiteLinks
+import com.watchwhatwhere.app.ui.openExternal
 import com.watchwhatwhere.app.ui.openWebPage
 import com.watchwhatwhere.app.ui.screens.AboutScreen
 import com.watchwhatwhere.app.ui.screens.AccountScreen
@@ -76,6 +93,7 @@ import com.watchwhatwhere.app.ui.screens.ProvidersScreen
 import com.watchwhatwhere.app.ui.screens.SearchScreen
 import com.watchwhatwhere.app.ui.screens.TitleDetailScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -129,8 +147,10 @@ private val AccountTab = Tab(Screen.Account.route, "Account", Icons.Outlined.Acc
 private val SignInTab = Tab(Screen.Login.route, "Sign in", Icons.AutoMirrored.Filled.Login, Icons.AutoMirrored.Filled.Login)
 
 /**
- * App-wide state: config, forced updates, sign-in and connectivity. Created with the activity,
- * so startup also runs when Android restores the app after killing it in the background.
+ * App-wide state: config, forced updates, the update banner, sign-in and connectivity. Created
+ * with the activity, so startup also runs when Android restores the app after killing it in the
+ * background. The session and the config are checked again when the app comes back to the front
+ * ([onForeground]) and when the network comes back ([SessionCheckPolicy]).
  */
 @HiltViewModel
 class AppNavigationViewModel @Inject constructor(
@@ -157,6 +177,10 @@ class AppNavigationViewModel @Inject constructor(
     /** Non-null when this version is below the server's minVersion: the app must be updated. */
     val forceUpdateUrl: StateFlow<String?> = _forceUpdateUrl.asStateFlow()
 
+    private val _updateVersion = MutableStateFlow<String?>(null)
+    /** A newer app.version to offer in the update banner, or null (no banner). */
+    val updateVersion: StateFlow<String?> = _updateVersion.asStateFlow()
+
     private val _signingOut = MutableStateFlow(false)
     /**
      * Sign out is running: it can wait for a session check in flight (startup), so the Account
@@ -164,24 +188,97 @@ class AppNavigationViewModel @Inject constructor(
      */
     val signingOut: StateFlow<Boolean> = _signingOut.asStateFlow()
 
+    /** Startup (config from disk, first session check started, live config asked) is over. */
+    private var startupDone = false
+    private var sessionJob: Job? = null
+    private var configJob: Job? = null
+    private var lastNetworkBackAt: Long? = null
+
     init {
         viewModelScope.launch {
             configRepository.loadLocal()
-            checkMinVersion()
-            launch { authRepository.checkSession() }
+            applyConfig()
+            sessionJob = launch { authRepository.checkSession() }
             configRepository.refresh()
-            checkMinVersion()
+            applyConfig()
+            startupDone = true
+        }
+        viewModelScope.launch {
+            var wasOnline = isOnline.value
+            isOnline.collect { online ->
+                if (online && !wasOnline) onNetworkBack()
+                wasOnline = online
+            }
         }
     }
 
-    private fun checkMinVersion() {
+    /**
+     * The app came to the front (ON_START, also after a rotation): check the session after 5
+     * minutes (at once after a failed check) and the config after 15 ([SessionCheckPolicy]).
+     */
+    fun onForeground() {
+        if (!startupDone) return
+        // Shown from the last known state (offline) counts as a failed check: ask again at once.
+        val shownOffline = (authRepository.authState.value as? AuthState.Authenticated)?.offline == true
+        val decision = SessionCheckPolicy.decide(
+            now = SystemClock.elapsedRealtime(),
+            lastSuccessAt = authRepository.lastSuccessfulCheckAt,
+            lastFailed = authRepository.lastCheckFailed || shownOffline,
+            lastConfigAt = configRepository.lastRefreshAt
+        )
+        if (decision.checkSession) checkSession()
+        if (decision.refreshConfig) refreshConfig()
+    }
+
+    /**
+     * Back online: a session shown from the last known state (offline) or a failed check is
+     * checked at once, and a config the app couldn't fetch yet is fetched.
+     */
+    private fun onNetworkBack() {
+        val now = SystemClock.elapsedRealtime()
+        val previous = lastNetworkBackAt
+        lastNetworkBackAt = now
+        if (!SessionCheckPolicy.isNewNetworkBack(now, previous)) return
+        val state = authRepository.authState.value
+        if ((state is AuthState.Authenticated && state.offline) || authRepository.lastCheckFailed) checkSession()
+        if (startupDone && configRepository.lastRefreshAt == null) refreshConfig()
+    }
+
+    /** One session check at a time; nobody signed in means nothing to check. */
+    private fun checkSession() {
+        if (authRepository.authState.value is AuthState.Unauthenticated) return
+        if (sessionJob?.isActive == true) return
+        sessionJob = viewModelScope.launch { authRepository.checkSession() }
+    }
+
+    private fun refreshConfig() {
+        if (configJob?.isActive == true) return
+        configJob = viewModelScope.launch {
+            configRepository.refresh()
+            applyConfig()
+        }
+    }
+
+    /** The forced update (below app.minVersion) and the update banner (below app.version). */
+    private fun applyConfig() {
         val config = configRepository.config.value ?: return
+        val installed = BuildConfig.VERSION_NAME
         _forceUpdateUrl.value =
-            if (configRepository.isUpdateRequired(BuildConfig.VERSION_NAME, config.app.minVersion)) {
-                configRepository.getUpdateUrl()
-            } else {
-                null
-            }
+            if (Versions.isUpdateRequired(installed, config.app.minVersion)) configRepository.getUpdateUrl() else null
+        val latest = config.app.version.trim()
+        _updateVersion.value = latest.takeIf {
+            UpdateBanner.shouldShow(installed, it, config.app.minVersion, configRepository.dismissedUpdateVersion())
+        }
+    }
+
+    /** The store page that "Update" opens (the Play listing). */
+    fun updateUrl(): String = configRepository.getUpdateUrl()
+
+    /** "Dismiss" on the update banner: hidden until the config names another, newer version. */
+    fun dismissUpdate() {
+        val version = _updateVersion.value ?: return
+        configRepository.dismissUpdateBanner(version)
+        _updateVersion.value = null
     }
 
     /** Open a site page signed in as the app's account (one-time /app-web link), or plain. */
@@ -255,9 +352,13 @@ fun AppNavigation(
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val forceUpdateUrl by viewModel.forceUpdateUrl.collectAsStateWithLifecycle()
+    val updateVersion by viewModel.updateVersion.collectAsStateWithLifecycle()
     val signingOut by viewModel.signingOut.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+
+    // Back in front (also after a rotation): the session and config checks that are due.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onForeground() }
 
     forceUpdateUrl?.let { url ->
         ForceUpdateScreen(updateUrl = url)
@@ -362,9 +463,18 @@ fun AppNavigation(
                         .padding(vertical = 6.dp, horizontal = 16.dp)
                 )
             }
+            AnimatedVisibility(visible = updateVersion != null) {
+                UpdateAvailableBanner(
+                    // Under the offline banner when that shows; else it covers the status bar.
+                    coversStatusBar = isOnline,
+                    onUpdate = { context.openExternal(viewModel.updateUrl()) },
+                    onDismiss = viewModel::dismissUpdate
+                )
+            }
             AppNavHost(
-                // With the offline banner showing, it already covers the status bar.
-                modifier = if (isOnline) Modifier else Modifier.consumeWindowInsets(WindowInsets.statusBars),
+                // With a banner showing, it already covers the status bar.
+                modifier = if (isOnline && updateVersion == null) Modifier
+                    else Modifier.consumeWindowInsets(WindowInsets.statusBars),
                 navController = navController,
                 authState = authState,
                 signingOut = signingOut,
@@ -520,6 +630,43 @@ private fun AppNavHost(
 
         composable(Screen.ProviderPrefs.route) {
             ProviderPrefsScreen(onBackClick = { navController.popBackStack() })
+        }
+    }
+}
+
+/**
+ * "A new version of WatchWhatWhere is available." with Update (the Play listing) and Dismiss
+ * (spec F2). One container for TalkBack; the text wraps at large font sizes.
+ */
+@Composable
+private fun UpdateAvailableBanner(coversStatusBar: Boolean, onUpdate: () -> Unit, onDismiss: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .then(if (coversStatusBar) Modifier.statusBarsPadding() else Modifier)
+            .padding(start = 16.dp, end = 4.dp)
+            .semantics { isTraversalGroup = true },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Filled.SystemUpdate,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = "A new version of WatchWhatWhere is available.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 8.dp)
+        )
+        TextButton(onClick = onUpdate) { Text("Update") }
+        IconButton(onClick = onDismiss) {
+            Icon(Icons.Filled.Close, contentDescription = "Dismiss")
         }
     }
 }

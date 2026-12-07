@@ -3,10 +3,14 @@ package com.watchwhatwhere.app.data
 import android.content.Context
 import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
 import com.watchwhatwhere.app.data.cache.ResponseCache
+import com.watchwhatwhere.app.data.net.ConnectivityObserver
+import com.watchwhatwhere.app.data.net.NetworkStatus
 import com.watchwhatwhere.app.data.repository.AdultFilter
 import com.watchwhatwhere.app.data.repository.AdultListSource
+import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
 import com.watchwhatwhere.app.data.repository.ProfileRepository
+import com.watchwhatwhere.app.data.repository.SessionProbe
 import com.watchwhatwhere.app.data.repository.SiteJson
 import com.watchwhatwhere.app.di.SignOutHook
 import dagger.Binds
@@ -71,4 +75,11 @@ abstract class DataBindings {
     @Binds
     @IntoSet
     abstract fun bindProfileSignOutHook(repository: ProfileRepository): SignOutHook
+
+    /** Confirms a "nobody is signed in" reply with a session check (spec F1.3). */
+    @Binds
+    abstract fun bindSessionProbe(repository: AuthRepository): SessionProbe
+
+    @Binds
+    abstract fun bindNetworkStatus(observer: ConnectivityObserver): NetworkStatus
 }

@@ -2,6 +2,7 @@ package com.watchwhatwhere.app.data.repository
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import com.watchwhatwhere.app.BuildConfig
@@ -52,6 +53,12 @@ import javax.inject.Singleton
  *    challenge; the site signs the browser in with its normal web logins and redirects back to
  *    <scheme>://auth with a one-time ticket, which only this app can redeem because only it
  *    knows the verifier (server: inputs/app_auth_lib.php).
+ *
+ * The session is checked at startup, again when the app comes back to the front or the network
+ * comes back (AppNavigation, [SessionCheckPolicy]), and to confirm the "nobody is signed in"
+ * reply a signed-in-only request got ([SessionProbe]): a session that ended on the server (7-day
+ * expiry, signed out or deleted elsewhere) moves the app to signed out instead of leaving every
+ * action failing.
  */
 @Singleton
 class AuthRepository @Inject constructor(
@@ -61,7 +68,7 @@ class AuthRepository @Inject constructor(
     private val signOutHooks: Set<@JvmSuppressWildcards SignOutHook>,
     @ApplicationScope private val appScope: CoroutineScope,
     @ApplicationContext context: Context
-) {
+) : SessionProbe {
     companion object {
         private const val TAG = "AuthRepository"
         private const val PREFS = "auth"
@@ -93,6 +100,19 @@ class AuthRepository @Inject constructor(
     /** Results of sign-ins that finish outside the login screen's own call (the handoff). */
     val signInResults: SharedFlow<SignInResult> = _signInResults.asSharedFlow()
 
+    @Volatile private var lastAnsweredAt: Long? = null
+    @Volatile private var lastCheckError: Exception? = null
+    private val confirmer = SessionConfirmer()
+
+    /**
+     * When the server last answered a session check or a sign-in ([SystemClock.elapsedRealtime]),
+     * or null when it hasn't in this run.
+     */
+    val lastSuccessfulCheckAt: Long? get() = lastAnsweredAt
+
+    /** The last session check couldn't reach the server (or failed): check again at the next chance. */
+    val lastCheckFailed: Boolean get() = lastCheckError != null
+
     // ── Session ─────────────────────────────────────────────────────────────
 
     /**
@@ -104,21 +124,45 @@ class AuthRepository @Inject constructor(
     /** A signed-in account is remembered on this device (it was signed in at the last check). */
     fun hasRememberedUser(): Boolean = prefs.contains(KEY_USER)
 
+    /**
+     * [SessionProbe]: a signed-in-only request got the "nobody is signed in" reply. A session
+     * check decides what the user is told (and an ended session signs the app out, as at startup).
+     */
+    override suspend fun confirmNoSession(): Exception =
+        when (val outcome = confirmer.confirm { sessionMutex.withLock { runCheckLocked() }.confirmation() }) {
+            SessionConfirmation.SignedIn -> ActionUnavailableException()
+            SessionConfirmation.SignedOut -> NotSignedInException()
+            is SessionConfirmation.Failed -> outcome.error
+        }
+
     /** [checkSession] for a caller that already holds [sessionMutex]. */
-    private suspend fun checkSessionLocked(): AuthState {
+    private suspend fun checkSessionLocked(): AuthState = runCheckLocked().state
+
+    /** A session check's new state, and the error when the server couldn't be asked. */
+    private data class CheckResult(val state: AuthState, val error: Exception? = null) {
+        fun confirmation(): SessionConfirmation = when {
+            error != null -> SessionConfirmation.Failed(error)
+            state is AuthState.Authenticated -> SessionConfirmation.SignedIn
+            else -> SessionConfirmation.SignedOut
+        }
+    }
+
+    /** The session check itself (caller holds [sessionMutex]). */
+    private suspend fun runCheckLocked(): CheckResult {
         // The session this request carries: a "nobody is signed in" answer is about it only.
         val sentSession = sessionCookie()
-        val newState = try {
+        val result = try {
             val body = api.checkSession().string()
             val user = parseUser(body)
             when {
                 user != null -> {
                     saveLastUser(user)
-                    AuthState.Authenticated(user)
+                    answered()
+                    CheckResult(AuthState.Authenticated(user))
                 }
                 !noSessionAnswerApplies(sentSession, sessionCookie()) ->
                     // A sign-in set a new session while this request was out: keep it.
-                    keptState()
+                    CheckResult(keptState())
                 else -> {
                     // The server says there is no session (expired or signed out elsewhere).
                     val hadAccount = accountEnded(_authState.value, hasRememberedUser())
@@ -127,17 +171,25 @@ class AuthRepository @Inject constructor(
                     // Forget that account's data as Sign out does. A website sign-in that is
                     // under way (its verifier) is kept: it is not that account's.
                     if (hadAccount) runSignOutHooks()
-                    AuthState.Unauthenticated
+                    answered()
+                    CheckResult(AuthState.Unauthenticated)
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (e !is IOException && e !is HttpException) Log.e(TAG, "Session check failed", e)
-            keptState()
+            lastCheckError = e
+            CheckResult(keptState(), e)
         }
-        _authState.value = newState
-        return newState
+        _authState.value = result.state
+        return result
+    }
+
+    /** The server just answered a session check or a sign-in. */
+    private fun answered() {
+        lastAnsweredAt = SystemClock.elapsedRealtime()
+        lastCheckError = null
     }
 
     /** The state when the server's answer can't be used: as it was, or the last known user. */
@@ -165,6 +217,7 @@ class AuthRepository @Inject constructor(
             clearLastUser()
             clearPending()
             runSignOutHooks()
+            confirmer.reset()
             _authState.value = AuthState.Unauthenticated
         }
     }
@@ -193,6 +246,8 @@ class AuthRepository @Inject constructor(
                 val user = parseUser(body)
                 if (user != null) {
                     saveLastUser(user)
+                    answered()
+                    confirmer.reset()
                     _authState.value = AuthState.Authenticated(user)
                     SignInResult.Success
                 } else {
@@ -285,7 +340,10 @@ class AuthRepository @Inject constructor(
                 response.errorBody()?.close()
                 when {
                     !response.isSuccessful -> SignInResult.Failed("Sign-in didn't finish. Please try again.")
-                    checkSessionLocked() is AuthState.Authenticated -> SignInResult.Success
+                    checkSessionLocked() is AuthState.Authenticated -> {
+                        confirmer.reset()
+                        SignInResult.Success
+                    }
                     else -> SignInResult.Failed("Sign-in didn't finish. Please try again.")
                 }
             }
