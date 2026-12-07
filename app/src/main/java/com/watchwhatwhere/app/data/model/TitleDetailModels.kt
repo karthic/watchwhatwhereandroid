@@ -2,6 +2,7 @@ package com.watchwhatwhere.app.data.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import okio.ByteString.Companion.encodeUtf8
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -29,7 +30,15 @@ data class TitleDetail(
     @SerialName("reviews_site")
     val reviewsSite: List<Review>? = null,
     val reviewcount: Int? = null,
-    val watchurls: List<WatchUrl>? = null
+    val watchurls: List<WatchUrl>? = null,
+    /**
+     * On an episode page (typa tvEpisode): its series {id, nama, typa, poster_path_small, ...};
+     * {} on other titles. Kept as JSON so an unexpected shape never breaks the page: read it
+     * with [EpisodeLinks.seriesOf].
+     */
+    val maintitle: JsonElement? = null,
+    /** On an episode page: {id, titleid, episodeid, seasonnum, episodenum}; {} on other titles. */
+    val episodeinfo: JsonElement? = null
 )
 
 @Serializable
@@ -110,6 +119,13 @@ data class Episode(
     // Get still image from episodeinfo if not directly available (always the small copy)
     val resolvedStillPath: String?
         get() = ImageUrls.small(stillPathSmall, stillPath) ?: ImageUrls.small(episodeinfo?.stillPathSmall)
+
+    /**
+     * The episode's own title page: episodeid, else id, else episodeinfo.id (the website's order,
+     * js/components/mediaCard.js); null when it has none (shown, but not openable).
+     */
+    val titleId: Long?
+        get() = listOf(episodeid, id, episodeinfo?.id).firstOrNull { it != null && it > 0 }
 }
 
 @Serializable

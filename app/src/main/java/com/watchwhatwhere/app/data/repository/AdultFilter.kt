@@ -1,6 +1,7 @@
 package com.watchwhatwhere.app.data.repository
 
 import com.watchwhatwhere.app.data.model.ArtistDetail
+import com.watchwhatwhere.app.data.model.EpisodeLinks
 import com.watchwhatwhere.app.data.model.TitleDetail
 import com.watchwhatwhere.app.data.model.TitleItem
 import kotlinx.coroutines.CancellationException
@@ -79,11 +80,16 @@ class AdultFilter(
     fun isAdult(detail: TitleDetail): Boolean =
         detail.genres?.any { it.trim().equals(ADULT_GENRE, ignoreCase = true) } == true
 
-    /** A title page with blocked titles left out of its recommendations, similar titles and collections. */
+    /**
+     * A title page with blocked titles left out of its recommendations, similar titles,
+     * collections and episodes, and without the link to a blocked series.
+     */
     fun clean(detail: TitleDetail): TitleDetail = detail.copy(
         rec = detail.rec?.let(::filterTitles),
         sim = detail.sim?.let(::filterTitles),
-        colls = detail.colls?.map { c -> c.copy(others = c.others?.let(::filterTitles)) }
+        colls = detail.colls?.map { c -> c.copy(others = c.others?.let(::filterTitles)) },
+        episodes = detail.episodes?.let { episodes -> filter(episodes) { it.titleId } },
+        maintitle = detail.maintitle?.takeUnless { EpisodeLinks.seriesId(it)?.let(::isBlocked) == true }
     )
 
     /** An artist page with blocked titles left out of the filmography. */
