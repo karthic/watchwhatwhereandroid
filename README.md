@@ -44,7 +44,9 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 ### 🔍 Discover & Search
 - **Curated Home Feed** — Browse trending and categorized content carousels updated regularly.
 - **Global Search** — Find any movie, show, or mini-series instantly with results grouped by type.
-- **Browsable Categories** — Filter by genre with infinite scroll through tens of thousands of titles.
+- **Browsable Categories** — Filter by genre with infinite scroll through tens of thousands of titles (Trending has no genre lists on the site, so it offers no genre filter).
+- **Providers** — Browse every streaming service and the titles it carries; services you hid in your preferences stay listed, dimmed, at the end.
+- **Production Companies** — Open a company from a title page to see its other titles.
 
 ### 📺 Streaming Availability
 - **Where-to-Watch Links** — See every streaming provider carrying a title, complete with provider logos and direct links.
@@ -54,14 +56,23 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 - **Full Metadata** — Ratings (visual 5-star display), runtime, genres, budget, revenue, release dates, and status.
 - **Trailers** — Open trailers in the YouTube app (or browser) from any title page.
 - **Cast & Crew** — Browse artist profiles with bios, filmography, and cross-navigation.
-- **TV Series** — Season selectors, episode lists with thumbnails, and per-episode details.
+- **TV Series** — Season selectors and episode lists with thumbnails; tap an episode to open its own page (cast, where to watch, reviews). An episode page links back to its series (“Part of True Justice, Season 2, Episode 4”).
 - **Recommendations** — Discover similar and recommended titles from every detail page.
+- **Share** — Send a title's link with the system share sheet.
+
+### ⭐ Ratings, Reviews & Lists
+- **Your Tags** — Like or dislike a title, rate it with stars, add it to your watchlist, mark it as seen, or put it in your share list. Signed out, the buttons are there too and open sign-in (you come back to the same title).
+- **Reviews** — Write, edit and delete your own review of a title; report someone else's review, or hide a reviewer's reviews on this phone.
+- **My Lists** — Your Watchlist, Seen, Rated and Reviews tabs, plus your custom lists: create them (private, anyone with the link, or public), rename, delete, star one as your share list, and remove a title with a long press (or TalkBack's “Remove from list” action), with Undo.
+- **Stays in Sync** — Changes made on one screen show on the others, and the lists keep their place when they reload.
 
 ### 👤 Account & Personalization
 - **Multi-Provider Sign-In** — Sign in with **Google**, **Microsoft**, **Facebook**, or **Discord**.
+- **Session Follows the Site** — The app checks your session again when it comes back to the front (at most every 5 minutes) and when the network returns; a session that ended on the website (expired, signed out or deleted elsewhere) signs the app out instead of leaving every action failing.
 - **Account Deletion** — Request deletion of your account and its data from the Account screen (or at [watchwhatwhere.com/delete](https://watchwhatwhere.com/delete)).
-- **Custom Lists** — Create, rename, and manage personal watchlists to track what you want to see.
-- **Provider Preferences** — Set your preferred streaming services to personalize your experience.
+- **Provider Preferences** — Mark streaming services as priority or hidden to personalize where-to-watch, with a search across all services.
+- **About & Legal** — App version, the TMDB attribution and notice, the YouTube terms, and the legal and support pages; reachable signed in (Account) and signed out (the sign-in screen).
+- **Update Notice** — A dismissible “A new version of WatchWhatWhere is available.” banner when the Play Store has a newer version; versions below the site's minimum must update first.
 
 ### 📡 Offline Ready
 - **Smart Caching** — Pages you've viewed open instantly from the phone and refresh in the background; offline, you still see them.
@@ -78,7 +89,7 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 | **HTTPS Only** | Cleartext traffic is disabled by the network security config; only system certificate authorities are trusted. |
 | **Sign-In Without SDKs** | Google uses Android's Credential Manager. Microsoft, Facebook and Discord sign in on watchwhatwhere.com in a secure browser tab (Auth Tab / Custom Tab), never in an embedded WebView, so the app never sees your password. The site hands the session to the app with a one-time ticket that only works together with a secret verifier the app keeps (the PKCE idea, RFC 7636). |
 | **Session** | The app holds the same session cookie as the website, in app-private, no-backup storage. It is never backed up or copied to another device, and signing out ends it on the server too. |
-| **CSRF Protection** | Every request that changes data carries the site's double-submit CSRF token. |
+| **CSRF Protection** | Every POST to the site carries the site's double-submit CSRF token. |
 | **No Logging of Secrets** | HTTP logging exists only in debug builds; release builds strip debug logging with R8. |
 | **R8** | Release builds are minified and shrunk. |
 | **Minimal Permissions** | The app asks for `INTERNET` and `ACCESS_NETWORK_STATE`. The merged manifest also lists `USE_BIOMETRIC` and `USE_FINGERPRINT`: normal permissions (granted at install, no prompt) declared by AndroidX Credential Manager, the library behind Google sign-in. The app's own code never uses biometrics. It also lists `com.watchwhatwhere.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (`com.watchwhatwhere.app.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` in debug builds): androidx.core's own permission (protection level signature, so no other app can hold it), which keeps broadcast receivers registered at runtime private to the app on older Android versions. No prompt either. |
@@ -109,13 +120,17 @@ com.watchwhatwhere.app/
 │   ├── api/              # Retrofit API interfaces
 │   ├── cache/            # Custom ResponseCache for offline support
 │   ├── model/            # Kotlinx Serialization data models
-│   └── repository/       # Repositories: cached pages first, then fresh from the network
-├── di/                   # Hilt dependency injection modules
+│   ├── net/              # ConnectivityObserver: is the phone online (validated network)
+│   ├── repository/       # Repositories: cached pages first, then fresh from the network
+│   └── DataModule.kt     # Hilt bindings of the data layer (cache, adult filter, sign-out hooks)
+├── di/                   # Hilt modules: network (OkHttp, cookie jar, CSRF), app scope
 └── ui/
     ├── components/       # Reusable composables (TitleCard, ErrorScreen, etc.)
-    ├── navigation/       # NavHost and route definitions
+    ├── navigation/       # NavHost, route definitions, the bottom bar and app-wide banners
     ├── screens/          # Full-page screen composables
-    └── theme/            # Material 3 theming (colors, typography)
+    ├── theme/            # Material 3 theming (colors, typography)
+    ├── Links.kt          # Website pages the app links to; Custom Tab and external opening
+    └── TestTags.kt       # Test tags used by the emulator smoke test
 ```
 
 The app follows **MVVM**: ViewModels expose UI state as flows to Compose. Public pages are cached on the phone for instant and offline browsing; personal data (lists, ratings, profile) is never written to disk.

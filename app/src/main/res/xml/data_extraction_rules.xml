@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 12+: nothing is backed up to the cloud or copied to a new device. The app keeps
-     only caches and its session cookie (in the WebView cookie store), and a session must not
-     move to another device. -->
+     only caches, its preferences and its session cookie (PersistentCookieJar,
+     noBackupFilesDir/cookies.json), and a session must not move to another device. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" />
