@@ -181,14 +181,17 @@ class ProfileRepository @Inject constructor(
         }
     }
 
-    /** The titles of one list (adult titles left out). */
-    suspend fun getListItems(listId: String): Result<List<UserListItem>> = resultOf {
+    /**
+     * The titles of one list: [ListItems.items] to show (adult titles left out) and
+     * [ListItems.order], every title id the site sent, in the list's order.
+     */
+    suspend fun getListItems(listId: String): Result<ListItems> = resultOf {
         val items = when (val root = action("func" to "userlist", "do" to "get", "dowhat" to "getitems", "listid" to listId)) {
             is JsonObject -> json.decodeFromJsonElement(UserListItemsResponse.serializer(), root).items
             else -> emptyList()
         }
         adultFilter.ensureLoaded()
-        adultFilter.filter(items) { it.id }
+        ListItems(items = adultFilter.filter(items) { it.id }, order = items.map { it.id }.distinct())
     }
 
     /**
@@ -214,9 +217,22 @@ class ProfileRepository @Inject constructor(
         action("func" to "userlist", "do" to "del", "dowhat" to "delitem", "listid" to listId, "titleid" to titleId)
     }
 
-    /** Add a title to one of the user's lists (fails with "List not found" for a list that isn't theirs). */
+    /**
+     * Add a title to one of the user's lists (fails with "List not found" for a list that isn't
+     * theirs). The site gives it no place in the list's order: Undo of a removal sends
+     * [reorderList] next to put it back where it was.
+     */
     suspend fun addToList(listId: String, titleId: String): Result<Unit> = changing(ProfileChange.LISTS) {
         action("func" to "userlist", "do" to "put", "dowhat" to "additem", "listid" to listId, "titleid" to titleId)
+    }
+
+    /**
+     * Put a list's titles in [order] (title ids; position = index). Ids the list doesn't hold are
+     * ignored by the site; an empty order is refused there ("Invalid order"), so it isn't sent.
+     */
+    suspend fun reorderList(listId: String, order: List<Long>): Result<Unit> = changing(ProfileChange.LISTS) {
+        require(order.isNotEmpty()) { "Nothing to reorder." }
+        action("func" to "userlist", "do" to "put", "dowhat" to "reorderlist", "listid" to listId, "order" to ListOrder.json(order))
     }
 
     // ─────────────────────────────────────────────

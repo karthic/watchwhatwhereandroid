@@ -1,8 +1,10 @@
 package com.watchwhatwhere.app.ui.components
 
 import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,9 +49,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -132,7 +136,10 @@ val PosterGridColumns: GridCells = GridCells.Adaptive(Dimens.PosterGridMinCell)
  * A poster with its title under it, tagged [TestTags.TITLE_CARD]. In a row it is
  * [Dimens.PosterRowWidth] wide; in a grid it fills its cell (the grid's fixed width wins).
  * TalkBack reads it once, as a button with the title (and [stateDescription], e.g. "free").
+ * [onLongClick] (e.g. a menu) is labelled [onLongClickLabel]; [customActions] offer the same
+ * things to TalkBack, which can't long press reliably.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PosterCard(
     posterUrl: String?,
@@ -140,16 +147,33 @@ fun PosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     stateDescription: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
+    customActions: List<CustomAccessibilityAction> = emptyList(),
     badge: (@Composable BoxScope.() -> Unit)? = null
 ) {
+    val click = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            role = Role.Button,
+            onClickLabel = "Open",
+            onLongClickLabel = onLongClickLabel,
+            onLongClick = onLongClick,
+            onClick = onClick
+        )
+    } else {
+        Modifier.clickable(role = Role.Button, onClickLabel = "Open", onClick = onClick)
+    }
     Column(
         modifier = modifier
             .testTag(TestTags.TITLE_CARD)
             .width(Dimens.PosterRowWidth)
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .clickable(role = Role.Button, onClickLabel = "Open", onClick = onClick)
-            .semantics { if (stateDescription != null) this.stateDescription = stateDescription }
+            .then(click)
+            .semantics {
+                if (stateDescription != null) this.stateDescription = stateDescription
+                if (customActions.isNotEmpty()) this.customActions = customActions
+            }
     ) {
         Box {
             PosterImage(

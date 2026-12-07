@@ -188,4 +188,62 @@ class ProfileRepositoryTest {
         assertTrue(result.isFailure)
         assertTrue(sent.isEmpty())
     }
+
+    // ── custom lists: remove, Undo, order (spec F10.1, F10.2) ─────────────
+
+    @Test
+    fun removeSendsDelitem() = runTest {
+        assertTrue(repository().removeFromList("5", "12").isSuccess)
+        assertEquals(
+            mapOf("func" to "userlist", "do" to "del", "dowhat" to "delitem", "listid" to "5", "titleid" to "12"),
+            sent.single()
+        )
+    }
+
+    @Test
+    fun undoSendsAdditemThenTheWholeOrder() = runTest {
+        val repo = repository()
+        assertTrue(repo.addToList("5", "12").isSuccess)
+        assertTrue(repo.reorderList("5", listOf(7L, 12L, 30L)).isSuccess)
+        assertEquals(
+            listOf(
+                mapOf("func" to "userlist", "do" to "put", "dowhat" to "additem", "listid" to "5", "titleid" to "12"),
+                mapOf("func" to "userlist", "do" to "put", "dowhat" to "reorderlist", "listid" to "5", "order" to "[7,12,30]")
+            ),
+            sent
+        )
+        assertEquals(ProfileChanges(lists = 2), repo.changes.value)
+    }
+
+    @Test
+    fun anEmptyOrderIsNotSent() = runTest {
+        // The site refuses it ("Invalid order").
+        val repo = repository()
+        assertTrue(repo.reorderList("5", emptyList()).isFailure)
+        assertTrue(sent.isEmpty())
+        assertEquals(ProfileChanges(), repo.changes.value)
+    }
+
+    @Test
+    fun listItemsKeepTheWholeOrderButShowNoBlockedTitles() = runTest {
+        blocked = longArrayOf(7)
+        reply = {
+            """{"items":[{"id":"12","nama":"Twelve"},{"id":7,"nama":"Blocked"},{"id":30,"nama":"Thirty"},{"id":12,"nama":"Twelve"}]}"""
+        }
+        val list = repository().getListItems("5").getOrThrow()
+        assertEquals(listOf(12L, 30L, 12L), list.items.map { it.id })
+        assertEquals(listOf(12L, 7L, 30L), list.order)
+        assertEquals(
+            mapOf("func" to "userlist", "do" to "get", "dowhat" to "getitems", "listid" to "5"),
+            sent.single()
+        )
+    }
+
+    @Test
+    fun anEmptyListIsNoItems() = runTest {
+        reply = { "[]" }
+        val list = repository().getListItems("5").getOrThrow()
+        assertTrue(list.items.isEmpty())
+        assertTrue(list.order.isEmpty())
+    }
 }

@@ -31,6 +31,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -40,11 +41,14 @@ import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.RateReview
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,8 +59,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -93,6 +100,7 @@ import com.watchwhatwhere.app.data.model.ReviewItem
 import com.watchwhatwhere.app.data.model.UserList
 import com.watchwhatwhere.app.data.model.UserListItem
 import com.watchwhatwhere.app.data.repository.AuthRepository
+import com.watchwhatwhere.app.data.repository.ListOrder
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.PagingState
 import com.watchwhatwhere.app.data.repository.ProfileChange
@@ -158,6 +166,13 @@ data class PageState<T>(
     val isEmpty: Boolean get() = loaded && items.isEmpty() && error == null
 }
 
+/**
+ * A Snackbar message, optionally with an action (Undo). Every message is a new one (no equality
+ * by text), so the same text twice shows twice; it stays until shown, so a rotation doesn't
+ * lose it.
+ */
+class ListsMessage(val text: String, val actionLabel: String? = null, val onAction: (() -> Unit)? = null)
+
 @OptIn(FlowPreview::class)
 @HiltViewModel
 class ListsViewModel @Inject constructor(
@@ -208,9 +223,12 @@ class ListsViewModel @Inject constructor(
     /** The account's default share list (kept by the site, per account). */
     val defaultShareListId: StateFlow<String?> = profileRepository.defaultShareListId
 
-    private val _message = MutableStateFlow<String?>(null)
+    private val _message = MutableStateFlow<ListsMessage?>(null)
     /** A message for the user (e.g. the site refused a change: "Maximum of 10 share lists allowed"). */
-    val message: StateFlow<String?> = _message.asStateFlow()
+    val message: StateFlow<ListsMessage?> = _message.asStateFlow()
+
+    /** Every title id of the open list in the site's order, the ones not shown included. */
+    private var listOrder: List<Long> = emptyList()
 
     private var userListsJob: Job? = null
     private var listItemsJob: Job? = null
@@ -303,8 +321,13 @@ class ListsViewModel @Inject constructor(
         if (profileRepository.changes.value[kind] == changesSeen[kind] + 1) changesSeen += kind
     }
 
-    fun messageShown() {
-        _message.value = null
+    /** [message] was shown (or acted on): it goes, unless a newer one replaced it already. */
+    fun messageShown(message: ListsMessage) {
+        _message.compareAndSet(message, null)
+    }
+
+    private fun say(text: String) {
+        _message.value = ListsMessage(text)
     }
 
     /** Make [list] the default share list ([makeDefault] = false: no default). */
@@ -312,10 +335,12 @@ class ListsViewModel @Inject constructor(
         viewModelScope.launch {
             profileRepository.setDefaultShareList(if (makeDefault) list.id else null)
                 .onSuccess {
-                    _message.value = if (makeDefault) "Shared titles now go to “${list.nama}”."
-                    else "“${list.nama}” is no longer your share list."
+                    say(
+                        if (makeDefault) "Shared titles now go to “${list.nama}”."
+                        else "“${list.nama}” is no longer your share list."
+                    )
                 }
-                .onFailure { _message.value = "Couldn't change your share list. ${it.userMessage()}" }
+                .onFailure { say("Couldn't change your share list. ${it.userMessage()}") }
         }
     }
 
@@ -394,7 +419,7 @@ class ListsViewModel @Inject constructor(
                         _userLists.value = PageState(error = e)
                     } else {
                         _userLists.value = _userLists.value.copy(isLoading = false, isRefreshing = false)
-                        _message.value = "Couldn't refresh your lists. ${e.userMessage()}"
+                        say("Couldn't refresh your lists. ${e.userMessage()}")
                     }
                 }
             )
@@ -412,6 +437,7 @@ class ListsViewModel @Inject constructor(
         _selectedList.value = null
         savedStateHandle.remove<String>(KEY_LIST)
         _selectedListItems.value = PageState()
+        listOrder = emptyList()
     }
 
     fun loadListItems(listId: String, refresh: Boolean = false) {
@@ -421,14 +447,15 @@ class ListsViewModel @Inject constructor(
             else PageState(isLoading = true)
         listItemsJob = viewModelScope.launch {
             profileRepository.getListItems(listId).fold(
-                onSuccess = { items ->
-                    _selectedListItems.value = PageState(items = items.distinctBy { it.id }, loaded = true)
+                onSuccess = { list ->
+                    _selectedListItems.value = PageState(items = list.items.distinctBy { it.id }, loaded = true)
+                    listOrder = list.order
                 },
                 onFailure = { e ->
                     val shown = _selectedListItems.value
                     if (shown.items.isNotEmpty()) {
                         _selectedListItems.value = shown.copy(isRefreshing = false)
-                        _message.value = "Couldn't refresh this list. ${e.userMessage()}"
+                        say("Couldn't refresh this list. ${e.userMessage()}")
                     } else {
                         // A failure is an error with Retry, never "This list is empty".
                         _selectedListItems.value = PageState(error = e)
@@ -438,16 +465,77 @@ class ListsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Remove [item] from the open list at once, then on the site. Removed: "Removed “<title>” from
+     * “<list>”." with Undo. Refused or failed: the title comes back where it was.
+     */
+    fun removeFromList(item: UserListItem) {
+        val list = _selectedList.value ?: return
+        val shown = _selectedListItems.value
+        if (shown.items.none { it.id == item.id }) return
+        val orderBefore = listOrder.ifEmpty { shown.items.map { it.id } }
+        _selectedListItems.value = shown.copy(items = shown.items.filterNot { it.id == item.id })
+        listOrder = listOrder - item.id
+        viewModelScope.launch {
+            profileRepository.removeFromList(list.id, item.id.toString())
+                .onSuccess {
+                    ownChangeApplied(ProfileChange.LISTS)
+                    _message.value = ListsMessage(
+                        text = "Removed “${titleOf(item)}” from “${list.nama}”.",
+                        actionLabel = "Undo",
+                        onAction = { undoRemove(list, item, orderBefore) }
+                    )
+                }
+                .onFailure { e ->
+                    putBack(list.id, item, orderBefore)
+                    say("Couldn't remove it. ${e.userMessage()}")
+                }
+        }
+    }
+
+    /**
+     * Undo of a removal: the title is back in its place at once; the site gets additem and then
+     * the order from before the removal. A failure says so and reloads the list.
+     */
+    private fun undoRemove(list: UserList, item: UserListItem, orderBefore: List<Long>) {
+        putBack(list.id, item, orderBefore)
+        viewModelScope.launch {
+            val error = profileRepository.addToList(list.id, item.id.toString()).exceptionOrNull() ?: run {
+                ownChangeApplied(ProfileChange.LISTS)
+                val order = ListOrder.undoOrder(orderBefore)
+                if (order.isEmpty()) null
+                else profileRepository.reorderList(list.id, order)
+                    .onSuccess { ownChangeApplied(ProfileChange.LISTS) }
+                    .exceptionOrNull()
+            }
+            if (error != null) {
+                say("Couldn't put it back. ${error.userMessage()}")
+                if (_selectedList.value?.id == list.id) loadListItems(list.id, refresh = true)
+            }
+        }
+    }
+
+    /** Show [item] again in the open list (if it is still [listId]) where [orderBefore] had it. */
+    private fun putBack(listId: String, item: UserListItem, orderBefore: List<Long>) {
+        if (_selectedList.value?.id != listId) return
+        val shown = _selectedListItems.value
+        _selectedListItems.value = shown.copy(items = ListOrder.reinsert(shown.items, item, orderBefore) { it.id })
+        val present = (listOrder + item.id).toHashSet()
+        listOrder = orderBefore.filter { it in present } + listOrder.filter { it !in orderBefore }
+    }
+
+    private fun titleOf(item: UserListItem): String = item.nama?.trim()?.takeIf { it.isNotEmpty() } ?: "this title"
+
     /** New lists are private unless the user chooses otherwise. */
     fun createList(name: String, privacy: String = "private") {
         viewModelScope.launch {
             profileRepository.createList(name.trim(), privacy)
                 .onSuccess {
                     ownChangeApplied(ProfileChange.LISTS)
-                    _message.value = "Created “${name.trim()}”."
+                    say("Created “${name.trim()}”.")
                     loadUserLists(refresh = true)
                 }
-                .onFailure { _message.value = "Couldn't create the list. ${it.userMessage()}" }
+                .onFailure { say("Couldn't create the list. ${it.userMessage()}") }
         }
     }
 
@@ -457,10 +545,10 @@ class ListsViewModel @Inject constructor(
                 .onSuccess {
                     ownChangeApplied(ProfileChange.LISTS)
                     if (_selectedList.value?.id == list.id) closeList()
-                    _message.value = "Deleted “${list.nama}”."
+                    say("Deleted “${list.nama}”.")
                     loadUserLists(refresh = true)
                 }
-                .onFailure { _message.value = "Couldn't delete the list. ${it.userMessage()}" }
+                .onFailure { say("Couldn't delete the list. ${it.userMessage()}") }
         }
     }
 
@@ -472,7 +560,7 @@ class ListsViewModel @Inject constructor(
                     if (_selectedList.value?.id == list.id) _selectedList.value = list.copy(nama = newName.trim())
                     loadUserLists(refresh = true)
                 }
-                .onFailure { _message.value = "Couldn't rename the list. ${it.userMessage()}" }
+                .onFailure { say("Couldn't rename the list. ${it.userMessage()}") }
         }
     }
 
@@ -481,10 +569,10 @@ class ListsViewModel @Inject constructor(
             profileRepository.submitReview(titleId.toString(), content)
                 .onSuccess {
                     ownChangeApplied(ProfileChange.REVIEWS)
-                    _message.value = "Review saved."
+                    say("Review saved.")
                     reviewsPager.reloadLoaded()     // the user keeps their place in the list
                 }
-                .onFailure { _message.value = "Couldn't save your review. ${it.userMessage()}" }
+                .onFailure { say("Couldn't save your review. ${it.userMessage()}") }
         }
     }
 
@@ -493,10 +581,10 @@ class ListsViewModel @Inject constructor(
             profileRepository.deleteReview(titleId.toString())
                 .onSuccess {
                     ownChangeApplied(ProfileChange.REVIEWS)
-                    _message.value = "Review deleted."
+                    say("Review deleted.")
                     reviewsPager.reloadLoaded()
                 }
-                .onFailure { _message.value = "Couldn't delete your review. ${it.userMessage()}" }
+                .onFailure { say("Couldn't delete your review. ${it.userMessage()}") }
         }
     }
 
@@ -569,11 +657,17 @@ fun ListsScreen(
     val account by viewModel.account.collectAsStateWithLifecycle()
     LaunchedEffect(selectedTab, account) { viewModel.ensureLoaded(selectedTab) }
 
-    // Messages from the site (e.g. "Maximum of 10 share lists allowed") and confirmations.
+    // Messages from the site (e.g. "Maximum of 10 share lists allowed"), confirmations and Undo.
     LaunchedEffect(viewModel, snackbarHostState) {
-        viewModel.message.filterNotNull().collectLatest { text ->
-            viewModel.messageShown()
-            snackbarHostState.showSnackbar(text)
+        viewModel.message.filterNotNull().collectLatest { message ->
+            val label = message.actionLabel
+            val result = if (label == null) {
+                snackbarHostState.showSnackbar(message.text)
+            } else {
+                snackbarHostState.showSnackbar(message.text, actionLabel = label, duration = SnackbarDuration.Long)
+            }
+            viewModel.messageShown(message)
+            if (result == SnackbarResult.ActionPerformed) message.onAction?.invoke()
         }
     }
 
@@ -614,11 +708,15 @@ fun ListsScreen(
             val openList = selectedList
             if (openList != null) {
                 val itemsState by viewModel.selectedListItems.collectAsStateWithLifecycle()
+                val defaultShareId by viewModel.defaultShareListId.collectAsStateWithLifecycle()
                 ListDetail(
                     list = openList,
                     itemsState = itemsState,
                     gridState = listGrid,
+                    isShareList = openList.id == defaultShareId,
                     onTitleClick = onTitleClick,
+                    onRemove = { viewModel.removeFromList(it) },
+                    onMakeShareList = { viewModel.setDefaultShareList(openList, makeDefault = true) },
                     onRetry = { viewModel.loadListItems(openList.id) },
                     onRefresh = { viewModel.loadListItems(openList.id, refresh = true) }
                 )
@@ -1486,13 +1584,20 @@ private fun CreateListDialog(
 // One custom list
 // ─────────────────────────────────────────────
 
+/**
+ * The titles of one custom list. A long press on a title (or TalkBack's "Remove from list"
+ * action) offers to remove it; the removal can be undone from the Snackbar.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ListDetail(
     list: UserList,
     itemsState: PageState<UserListItem>,
     gridState: LazyGridState,
+    isShareList: Boolean,
     onTitleClick: (Long) -> Unit,
+    onRemove: (UserListItem) -> Unit,
+    onMakeShareList: () -> Unit,
     onRetry: () -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -1516,7 +1621,10 @@ private fun ListDetail(
                     EmptyState(
                         icon = Icons.Outlined.FolderOpen,
                         title = "“${list.nama}” is empty",
-                        message = "Add titles to it from a title's page."
+                        message = "Star it as your share list, then tap Share list on a title's page. " +
+                            "You can also copy in titles from your watchlist, seen list or another list.",
+                        actionLabel = if (isShareList) null else "Make it my share list",
+                        onAction = if (isShareList) null else onMakeShareList
                     )
                 } else {
                     LazyVerticalGrid(
@@ -1528,15 +1636,61 @@ private fun ListDetail(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(itemsState.items, key = { it.id }, contentType = { "title" }) { item ->
-                            PosterCard(
-                                posterUrl = item.posterUrl,
-                                label = item.displayTitle,
-                                onClick = { onTitleClick(item.id) }
+                            ListItemCard(
+                                item = item,
+                                listName = list.nama,
+                                onOpen = { onTitleClick(item.id) },
+                                onRemove = { onRemove(item) }
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/** A title in a custom list: a tap opens it; a long press opens Open / Remove from “<list>”. */
+@Composable
+private fun ListItemCard(
+    item: UserListItem,
+    listName: String,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit
+) {
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    Box {
+        PosterCard(
+            posterUrl = item.posterUrl,
+            label = item.displayTitle,
+            onClick = onOpen,
+            onLongClick = { menuOpen = true },
+            onLongClickLabel = "Show options",
+            customActions = listOf(
+                CustomAccessibilityAction("Remove from list") {
+                    onRemove()
+                    true
+                }
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("Open") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                onClick = {
+                    menuOpen = false
+                    onOpen()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Remove from “$listName”") },
+                leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, contentDescription = null) },
+                onClick = {
+                    menuOpen = false
+                    onRemove()
+                }
+            )
         }
     }
 }
