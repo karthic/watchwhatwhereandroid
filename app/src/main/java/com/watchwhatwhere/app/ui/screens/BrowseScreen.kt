@@ -82,6 +82,13 @@ data class BrowseUiState(
     val savedAt: Long? = null
 )
 
+/**
+ * Whether a browse list has genre lists on the site. The site keeps none for Trending
+ * (dumpeddata/type_genre has no type_trend_* files, so /jsonc/type/trend/<genre> is always {}),
+ * so Trending offers no genre filter (spec F7).
+ */
+internal fun supportsGenres(type: String): Boolean = type != "trend"
+
 @HiltViewModel
 class BrowseViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
@@ -127,21 +134,23 @@ class BrowseViewModel @Inject constructor(
     /**
      * Show a type. Coming back to the same type keeps the list (and scroll position); after an
      * error it loads the failed page again. The genre chosen last is restored after the app was
-     * closed by the system.
+     * closed by the system (not for a type without genres, such as Trending).
      */
     fun load(type: String) {
         if (type == currentType) {
             if (_uiState.value.error != null || _uiState.value.loadMoreError != null) paginator.retry()
             return
         }
-        val genre = if (currentType == null) savedStateHandle.get<String>(KEY_GENRE) else null
+        val genre = if (currentType == null && supportsGenres(type)) savedStateHandle.get<String>(KEY_GENRE) else null
+        if (genre == null) savedStateHandle.remove<String>(KEY_GENRE)
         currentType = type
-        _uiState.update { it.copy(genres = genres(), selectedGenre = genre) }
+        _uiState.update { it.copy(genres = genres(type), selectedGenre = genre) }
         paginator.restart { page -> repository.typePage(type, genre, page) }
     }
 
     fun selectGenre(genre: String?) {
         val type = currentType ?: return
+        if (genre != null && !supportsGenres(type)) return
         if (genre == _uiState.value.selectedGenre && _uiState.value.error == null) return
         savedStateHandle[KEY_GENRE] = genre
         _uiState.update { it.copy(selectedGenre = genre) }
@@ -180,8 +189,10 @@ class BrowseViewModel @Inject constructor(
             }
     }
 
-    private fun genres(): List<String> =
-        configRepository.config.value?.content?.genres.orEmpty()
+    /** The genre chips for [type]: none when the site has no genre lists for it. */
+    private fun genres(type: String): List<String> =
+        if (!supportsGenres(type)) emptyList()
+        else configRepository.config.value?.content?.genres.orEmpty()
             .filterNot { it.trim().equals(AdultFilter.ADULT_GENRE, ignoreCase = true) }
 
     private companion object {
