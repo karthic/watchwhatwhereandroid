@@ -828,9 +828,14 @@ class ListsViewModel @Inject constructor(
         setReorder(state.copy(ids = ListOrder.moved(current, index, target)))
     }
 
-    /** The order in Reorder differs from the list's. */
-    fun reorderChanged(state: ReorderState, items: List<UserListItem>): Boolean {
-        val shown = items.map { it.id }
+    /**
+     * The order in Reorder may differ from the list's [page]: it does, or the list's titles aren't
+     * loaded (a Reorder brought back after the system closed the app, before its titles are back),
+     * so ✕ and Back ask before the order being edited is dropped unseen.
+     */
+    fun reorderChanged(state: ReorderState, page: PageState<UserListItem>): Boolean {
+        if (!page.loaded) return true
+        val shown = page.items.map { it.id }
         return ListOrder.reconcile(state.ids, shown) != shown
     }
 
@@ -848,6 +853,9 @@ class ListsViewModel @Inject constructor(
     fun saveReorder() {
         val state = _reorder.value ?: return
         if (state.saving) return
+        // The titles aren't loaded (still loading, or failed): nothing to compare the order with,
+        // and an empty list must not count as "unchanged" and drop the order being edited.
+        if (!_selectedListItems.value.loaded) return
         val list = _selectedList.value?.takeIf { it.id == state.listId } ?: return
         val shown = _selectedListItems.value.items.map { it.id }
         val ordered = ListOrder.reconcile(state.ids, shown)
@@ -1063,7 +1071,7 @@ fun ListsScreen(
     val openList = selectedList
     // Reorder of the open list (it survives rotation and the system closing the app).
     val reordering = reorder?.takeIf { it.listId == openList?.id }
-    val reorderChanged = reordering != null && viewModel.reorderChanged(reordering, itemsState.items)
+    val reorderChanged = reordering != null && viewModel.reorderChanged(reordering, itemsState)
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     // "Your watch list is private" / "Your seen list is private" (the list's key), or null.
     var ownListPrivate by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1170,7 +1178,8 @@ fun ListsScreen(
             when {
                 openList != null && reordering != null -> ReorderTopBar(
                     saving = reordering.saving,
-                    canSave = !reorderChanged || isOnline,
+                    // Not before the titles are loaded (nothing to compare the order with).
+                    canSave = itemsState.loaded && (!reorderChanged || isOnline),
                     onCancel = { if (reorderChanged) confirmDiscard = true else viewModel.cancelReorder() },
                     onDone = viewModel::saveReorder
                 )
@@ -1227,7 +1236,15 @@ fun ListsScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            val itemsError = itemsState.error
             when {
+                // The titles couldn't be loaded (e.g. a Reorder brought back after the system
+                // closed the app): Try Again, and the order being edited stays meanwhile.
+                openList != null && reordering != null && itemsError != null && itemsState.items.isEmpty() ->
+                    ErrorScreen(
+                        message = getErrorMessage(itemsError),
+                        onRetry = { viewModel.loadListItems(openList.id) }
+                    )
                 openList != null && reordering != null -> ReorderTitles(
                     rows = viewModel.reorderRows(reordering, itemsState.items),
                     loading = itemsState.isLoading,
