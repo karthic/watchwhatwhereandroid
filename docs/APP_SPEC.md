@@ -120,7 +120,7 @@ Reuse each app's existing components and texts (Android: `ErrorScreen`, `EmptySt
 - **Empty**: per screen, texts given in each feature.
 - **Signed out**: per feature, either hidden or a visible control that opens sign-in (Android: `Screen.LoginAndReturn`, back to the same screen after sign-in; iPhone: the login sheet).
 - **Offline actions**: buttons that change data are disabled while the existing connectivity observer says offline (Android `ConnectivityObserver.isOnline`), the same as the title actions today.
-- **Action results**: Snackbar (Android) / the iPhone's existing toast/alert pattern, with the texts given.
+- **Action results**: Snackbar (Android) / the iPhone's existing toast/alert pattern, with the texts given. Each message shows once: leaving the screen while it shows (another screen or tab opened) uses it up, so coming back doesn't show it, or its Undo, again; only a rotation shows it again.
 
 ### 1.5 Accessibility (every new screen and control)
 
@@ -297,6 +297,8 @@ States: none (static). Offline: links still open (the browser shows its own offl
 
 - The action bar shows when the title is loaded and the phone is online, signed in or not (today: `signedIn && isOnline`). Offline it stays hidden as today.
 - Signed out it shows the five toggles Like, Dislike, Seen, Watchlist, Share list, all off, enabled, without the rating row (the rating row needs a vote). No tag request is made while signed out (no `tag get`).
+- While the first session check runs (startup, or a restore after process death) and an account is remembered on the phone (the bottom bar then shows the signed-in tabs, §1.9), the user is not treated as signed out: the bar shows its progress, the Reviews header has no button and nothing offers sign-in; when the check answers, signed in loads the tags, signed out shows the signed-out buttons. With no account remembered the page is signed out at once.
+- An action whose answer comes after the app signed out (F1.3, also when that action's own empty reply signed it out) leaves the signed-out bar all off; its failure Snackbar still shows.
 - A tap on any of them while signed out opens `Screen.LoginAndReturn` (the existing `onSignInClick`). After sign-in the app returns to the title, loads the tags, and does **not** perform the tapped action by itself (decision D3).
 - TalkBack: signed out, each toggle's state description is “Sign in to use” instead of On/Off, and its click label is “Sign in”.
 - Reviews section: always shown (today: only signed in or with reviews). The header button reads “Write a review” and shows signed out too; signed out it opens `LoginAndReturn`. The empty text becomes “No reviews yet. Be the first to write one.” for everyone (today the signed-out variant is “No reviews yet.”).
@@ -365,6 +367,7 @@ Unit tests: title-id order; `{}` `maintitle`/`episodeinfo` decode to null; the f
   - title “<provider>”, subtitle “<Cost words capitalised> · <n> episodes”;
   - (in the tile description and the subtitle, as under the logo, a tile with one episode says “1 episode”);
   - one row per episode (min 48 dp): “<label> · <name>” (label alone when the name is blank), trailing `OpenInNew` icon (decorative); row content description “<label>, <name>, opens <provider>”; tap opens the link (the sheet stays open).
+  - the open sheet (its tile's key) is kept by the page, not by the section in the page's list, so a rotation or process death keeps it open even when the section is off screen, and it never opens by itself; a tile that is gone after a refresh closes it.
 - Cost badge text (the website's `getViewcostBadgeText`): `free` and `ads` → “FREE”, `sub` and `subscription` → “SUB”, `plus` → “PLUS”, `rent` → “RENT”, `buy` → “BUY”, anything else → “WATCH”. Colours: `CostBadgeColors.forCost`, with `ads` using the free colours.
 - Cost words (accessibility and sheet subtitle): free → “free”, ads → “free with ads”, sub/subscription → “subscription”, plus → “add-on”, rent → “rent”, buy → “buy”, other → “watch”.
 - Hidden tiles: alpha 0.35 (the existing hidden-provider look) and “, hidden in your preferences” in the description.
@@ -456,6 +459,7 @@ Create, rename, delete and the default share list are unchanged. Every accepted 
 - Remove is immediate: the card leaves the grid, `delitem` is sent, and a Snackbar says “Removed “<title>” from “<list>”.” with the action “Undo” (long duration).
   - Undo → `additem`, then `reorderlist` with the full order from before the removal (F10.7), and the card is back in its place. Undo failure → Snackbar “Couldn't put it back. <message>”, and the list reloads.
   - `delitem` failure → the card comes back; Snackbar “Couldn't remove it. <message>”.
+  - A reload of the list on its way when a removal, its Undo or a new order (F10.7) is sent (pull to refresh, a change made on another screen) is dropped and asked again once the site has answered; one asked for while such a change is on its way waits for its answer (the progress shows meanwhile). A reply the site built before the change never replaces the grid.
 - Empty list text (both apps; replaces “Add titles to it from a title's page.”): title ““<list>” is empty”, message “Star it as your share list, then tap Share list on a title's page. You can also copy in titles from your watchlist, seen list or another list.”, buttons “Copy titles in” (F10.6) and, when it is not the share list, “Make it my share list” (`setdefaultshare`, existing).
 
 #### F10.3 Where the actions are
@@ -496,6 +500,7 @@ Create, rename, delete and the default share list are unchanged. Every accepted 
 - Dragging: press and drag on the handle; rows swap as the dragged row passes their middle; the list scrolls when the finger nears its top or bottom edge (Android: `detectDragGestures` on the handle in a `LazyColumn`; iPhone: `List` `.onMove` in edit mode).
 - “Done” with a changed order: one `reorderlist`; progress replaces Done; success → back to the grid, Snackbar “Order saved.”; failure → stay, Snackbar “Couldn't save the new order. <message>” with “Retry”. Unchanged order: just leave the mode.
 - ✕ or Back with changes: dialog “Discard the new order?”, “Discard” / “Keep editing”.
+- Restored after process death, the list's titles load again with the edited order kept: “Done” is disabled until they are loaded; if they fail, `ErrorScreen` with “Try Again” replaces the rows (the order stays); ✕ or Back before the titles are shown ask “Discard the new order?”.
 - **Order sent**: the shown titles in their new order, followed by the ids the server returned that the app does not show (adult filter), in their original relative order. (The server's `getitems` already leaves out hidden titles; their stored position stays.) The edited order and the list id are kept in `SavedStateHandle`.
 
 #### F10.8 Tests
@@ -588,7 +593,7 @@ Parsers for the four replies (success, each error shape, `[]`/missing fields), t
 
 #### F12.2 Edit profile screen (route `edit_profile`)
 
-Top app bar “Edit profile” (a heading), back arrow; action “Save” (text button; enabled when something changed, the name is not blank, no photo is being prepared and the phone is online (§1.4); progress indicator in its place while saving, accessibility “Saving”). The fields can't be changed while a Save runs. Back (the arrow and the system Back) with unsaved changes → dialog “Discard changes?”, “Discard” / “Keep editing”.
+Top app bar “Edit profile” (a heading), back arrow; action “Save” (text button; enabled when something changed, the name is not blank, no photo is being prepared and the phone is online (§1.4); progress indicator in its place while saving, accessibility “Saving”). The fields can't be changed while a Save runs. Back (the arrow and the system Back) with unsaved changes → dialog “Discard changes?”, “Discard” / “Keep editing”. While a Save runs, Back does nothing (the arrow is disabled) until the site answers: leaving would cancel the request half sent, while the site may keep part of it, and lose “Saved.” and the session check.
 
 Content (max width `Dimens.MaxContentWidth`):
 1. Photo: avatar 96 dp (the newly picked photo, else `custom_picture`, else `provider_picture`, else the initial); button “Change photo” (photo picker, images only; a progress indicator over the avatar while the photo is prepared, F12.3); text “Your photo is shown with your reviews and lists.”; errors appear under it (F12.3's error, a polite live region). The new photo is sent with the next Save.
@@ -1261,14 +1266,14 @@ Each line is at least one unit test; fixtures are JSON copied from the shapes in
 
 - **F1** `SessionCheckPolicy` (5-minute and 15-minute rules, failed check, rotation); the confirming check: empty `func=report` reply + valid session → “The site couldn't do that right now. Please try again later.”, state stays signed in; empty reply + no session → signed out; reuse within 30 s.
 - **F2** `UpdateBanner.shouldShow` truth table.
-- **F4** signed-out title state: action bar model present, no tag request.
+- **F4** signed-out title state: action bar model present, no tag request; during the first session check with a remembered account no sign-in buttons and no tag request, then the tags once it answers signed in (a guest is signed out at once); an action answered after the app signed out leaves the bar signed out.
 - **F5** episode title id order; `{}` `maintitle`/`episodeinfo`; the title 1443950 fixture.
-- **F6** `ewId`/`ewNum`; grouping, dedupe, labels (`S2E4`, `S2`, `Specials E3`, `Specials`), row order, tile order, `single`, preference order with hidden tiles; watch URL bytes (`{"id":1668068,"wid":5223278}` → its Base64); the free badge rule (`free` yes, `ads` no; without an `episodewatch` array the episode's `wu` list decides).
+- **F6** `ewId`/`ewNum`; grouping, dedupe, labels (`S2E4`, `S2`, `Specials E3`, `Specials`), row order, tile order, `single`, preference order with hidden tiles; the open sheet's tile found by its key, none when it is gone; watch URL bytes (`{"id":1668068,"wid":5223278}` → its Base64); the free badge rule (`free` yes, `ads` no; without an `episodewatch` array the episode's `wu` list decides).
 - **F7** `supportsGenres`.
 - **F8** provider search filter (case, accents, source id, blank).
 - **F9** info parsing; italics renderer; flag from country code.
-- **F10** field maps for delitem, additem, updateprivacy, emptylist, copyitems, reorderlist; reorder order with hidden ids appended; Undo order; copy-in link extraction (full URL, `www.`, trailing slash, `?query`, `#fragment`, upper-case hex → the lower-case hash; `watchlist`, `…/user/<hash>/seenlist` and empty input refused) and result texts; privacy result texts.
+- **F10** field maps for delitem, additem, updateprivacy, emptylist, copyitems, reorderlist; reorder order with hidden ids appended; Undo order; copy-in link extraction (full URL, `www.`, trailing slash, `?query`, `#fragment`, upper-case hex → the lower-case hash; `watchlist`, `…/user/<hash>/seenlist` and empty input refused) and result texts; privacy result texts; a reload on its way (or asked for) during a removal, its Undo or a new order doesn't bring the old titles back; a restored Reorder whose titles fail to load keeps its order; Snackbar messages show once (leaving uses them up, a rotation shows them again).
 - **F11** parsers for getpubliclists, getpublicprofile, viewlist, viewuserlist (success and each error shape); age formatter; owner badge phrases; adult filter applied; empty public-func reply is “unavailable”, not a sign-out.
-- **F12** getprofile parsing with defaults; updateprofile fields (with and without photo); error join; photo pipeline with a fake encoder (quality steps, 384 px fallback, failure); welcome pending once; a welcome closed during its save lets the save finish (session check on success, the Snackbar on failure) and a sign-out drops its result.
+- **F12** getprofile parsing with defaults; updateprofile fields (with and without photo); error join; Back waits while a Save runs; photo pipeline with a fake encoder (quality steps, 384 px fallback, failure); welcome pending once; a welcome closed during its save lets the save finish (session check on success, the Snackbar on failure) and a sign-out drops its result.
 - **F13** paging (offset growth, stop on short page, 404, `[]`); keyword rule; year extraction; provider lookup with unknown source; `http://` poster URLs upgraded to `https://`.
 - **F14** server message parsing (every type in B.2); reducer (room_state, members_update, queue_update incl. an empty queue → IDLE with the active host cleared, video_loaded, video_ended, playback_control, active_host_changed, user_role_updated incl. `{}`, room_refreshed, hosts_update, kicked); chat history de-duplication on a second `room_state`; reconnect-attempt error handling (retry vs end); Members-panel toggle visibility by rank; permission functions (`canQueue`, `canPlayAt`, `canRemove`, `isActiveHost`, `canModerate`, `canActOn` across ranks and modes); YouTube video and playlist id regexes; room link/code parser; reconnect schedule; chat rate guard; clock offset from a `Date` header; expected position; echo window and unsynced detection; error-code actions and the 3-error guard; playlist add cap and its messages; hidden users; report text template; open-flow decisions for each `joinroom` and join `error`.
