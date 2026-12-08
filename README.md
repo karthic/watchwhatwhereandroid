@@ -69,6 +69,7 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 
 ### 👤 Account & Personalization
 - **Multi-Provider Sign-In** — Sign in with **Google**, **Microsoft**, **Facebook**, or **Discord**.
+- **Edit Profile** — Change your display name and photo (picked with the system photo picker, resized on the phone), make your watch list and seen list public or private, and choose whether to get WatchWhatWhere emails. Reachable from Account, from your public profile, and from the Lists tab when you share a private watch or seen list. Unsaved changes are kept through rotation and ask before they are discarded.
 - **Session Follows the Site** — The app checks your session again when it comes back to the front (at most every 5 minutes) and when the network returns; a session that ended on the website (expired, signed out or deleted elsewhere) signs the app out instead of leaving every action failing.
 - **Account Deletion** — Request deletion of your account and its data from the Account screen (or at [watchwhatwhere.com/delete](https://watchwhatwhere.com/delete)).
 - **Provider Preferences** — Mark streaming services as priority or hidden to personalize where-to-watch, with a search across all services.
@@ -93,7 +94,7 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 | **CSRF Protection** | Every POST to the site carries the site's double-submit CSRF token. |
 | **No Logging of Secrets** | HTTP logging exists only in debug builds; release builds strip debug logging with R8. |
 | **R8** | Release builds are minified and shrunk. |
-| **Minimal Permissions** | The app asks for `INTERNET` and `ACCESS_NETWORK_STATE`. The merged manifest also lists `USE_BIOMETRIC` and `USE_FINGERPRINT`: normal permissions (granted at install, no prompt) declared by AndroidX Credential Manager, the library behind Google sign-in. The app's own code never uses biometrics. It also lists `com.watchwhatwhere.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (`com.watchwhatwhere.app.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` in debug builds): androidx.core's own permission (protection level signature, so no other app can hold it), which keeps broadcast receivers registered at runtime private to the app on older Android versions. No prompt either. |
+| **Minimal Permissions** | The app asks for `INTERNET` and `ACCESS_NETWORK_STATE`. The merged manifest also lists `USE_BIOMETRIC` and `USE_FINGERPRINT`: normal permissions (granted at install, no prompt) declared by AndroidX Credential Manager, the library behind Google sign-in. The app's own code never uses biometrics. The profile photo comes from the system photo picker, which needs no storage permission. It also lists `com.watchwhatwhere.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (`com.watchwhatwhere.app.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` in debug builds): androidx.core's own permission (protection level signature, so no other app can hold it), which keeps broadcast receivers registered at runtime private to the app on older Android versions. No prompt either. |
 
 ---
 

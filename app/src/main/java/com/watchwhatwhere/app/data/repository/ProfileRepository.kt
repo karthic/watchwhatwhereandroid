@@ -296,6 +296,38 @@ class ProfileRepository @Inject constructor(
     }
 
     // ─────────────────────────────────────────────
+    // Profile settings (Edit profile, spec F12)
+    // ─────────────────────────────────────────────
+
+    /** The account's name, email, photo, list privacy and email opt-in (getprofile). */
+    suspend fun getProfileSettings(): Result<ProfileSettings> = resultOf {
+        profileSettings(ProfileSettingsJson.GET_FIELDS)
+    }
+
+    /**
+     * Save every field of [form], and the new photo when one was picked ([photoBase64], the JPEG
+     * as Base64), in one updateprofile. Returns the profile as the site now has it. A refusal is
+     * a [ServerMessageException] with all of the site's reasons joined by ", " (the site saves
+     * field by field, so it may have kept some; the next Save sends them all again).
+     */
+    suspend fun updateProfile(form: ProfileForm, photoBase64: String?): Result<ProfileSettings> = resultOf {
+        profileSettings(ProfileSettingsJson.updateFields(form, photoBase64))
+    }
+
+    /** POST a profile request and read the profile it answers with ([ProfileSettingsJson.settings]). */
+    private suspend fun profileSettings(fields: Map<String, String>): ProfileSettings {
+        val body = api.postAction(fields).string()
+        return try {
+            ProfileSettingsJson.settings(body)
+        } catch (e: ServerMessageException) {
+            Log.w(TAG, "profile/${fields["dowhat"]} refused")
+            throw e
+        } catch (_: NotSignedInException) {
+            throw sessionProbe.get().confirmNoSession()
+        }
+    }
+
+    // ─────────────────────────────────────────────
     // Tagging (vote, list, seen, star, share)
     // ─────────────────────────────────────────────
 

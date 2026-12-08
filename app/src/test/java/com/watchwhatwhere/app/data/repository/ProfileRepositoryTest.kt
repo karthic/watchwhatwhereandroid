@@ -386,4 +386,54 @@ class ProfileRepositoryTest {
         assertEquals(2, sessionChecks)
         assertEquals(ProfileChanges(), repo.changes.value)
     }
+
+    // ── Edit profile (spec F12.1) ─────────────────────────────────────────
+
+    @Test
+    fun theProfileSettingsComeFromGetprofile() = runTest {
+        reply = { """{"success":true,"profile":{"email":"ann@example.com","profilename":"Ann","watchprivacy":"0"}}""" }
+        val repo = repository()
+        val settings = repo.getProfileSettings().getOrThrow()
+        assertEquals("Ann", settings.name)
+        assertEquals(false, settings.watchPublic)
+        assertEquals(mapOf("func" to "profile", "do" to "get", "dowhat" to "getprofile"), sent.single())
+        // Reading isn't a change to the lists.
+        assertEquals(ProfileChanges(), repo.changes.value)
+    }
+
+    @Test
+    fun saveSendsOneUpdateprofileAndReadsTheSavedProfile() = runTest {
+        reply = { """{"success":true,"profile":{"profilename":"Ann Lee","watchprivacy":"1","seenprivacy":"0","emailoptin":"0"}}""" }
+        val form = ProfileForm("Ann Lee", watchPublic = true, seenPublic = false, emailOptIn = false)
+        val saved = repository().updateProfile(form, photoBase64 = "AAAA").getOrThrow()
+        assertEquals(form, saved.form("Ann"))
+        assertEquals(
+            mapOf(
+                "func" to "profile", "do" to "get", "dowhat" to "updateprofile", "profilename" to "Ann Lee",
+                "watchprivacy" to "1", "seenprivacy" to "0", "emailoptin" to "0", "profileimage" to "AAAA"
+            ),
+            sent.single()
+        )
+    }
+
+    @Test
+    fun aRefusedSaveCarriesAllTheSitesReasons() = runTest {
+        reply = { """{"success":false,"errors":["Invalid image data","Image must be JPEG, PNG, GIF, or WebP"]}""" }
+        val form = ProfileForm("Ann", watchPublic = true, seenPublic = true, emailOptIn = true)
+        val error = repository().updateProfile(form, photoBase64 = "AAAA").exceptionOrNull()
+        assertTrue(error is ServerMessageException)
+        assertEquals("Invalid image data, Image must be JPEG, PNG, GIF, or WebP", error?.userMessage())
+        assertEquals(0, sessionChecks)
+    }
+
+    @Test
+    fun anEmptyProfileReplyIsConfirmedWithASessionCheck() = runTest {
+        reply = { "" }
+        val repo = repository()
+        assertTrue(repo.getProfileSettings().exceptionOrNull() is NotSignedInException)
+        sessionAnswer = { ActionUnavailableException() }
+        val form = ProfileForm("Ann", watchPublic = true, seenPublic = true, emailOptIn = true)
+        assertTrue(repo.updateProfile(form, photoBase64 = null).exceptionOrNull() is ActionUnavailableException)
+        assertEquals(2, sessionChecks)
+    }
 }

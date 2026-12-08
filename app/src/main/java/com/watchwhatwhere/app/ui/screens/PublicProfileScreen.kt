@@ -88,9 +88,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /** A member's public profile by their hash (spec F11.4). */
@@ -119,6 +122,22 @@ class PublicProfileViewModel @Inject constructor(
 
     init {
         loader.load()
+        // The user's own profile changed in Edit profile (the session check after Save brings
+        // the new name, photo and list privacy): shown again fresh, in place.
+        viewModelScope.launch {
+            authRepository.authState
+                .map { auth ->
+                    (auth as? AuthState.Authenticated)?.user?.takeIf { hash.isNotEmpty() && it.hash == hash }
+                        ?.let { OwnProfileFields(it.name, it.picture, it.watchPrivate, it.seenPrivate) }
+                }
+                .filterNotNull()
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    val shown = state.value
+                    if (shown is PublicPageState.Loaded || shown is PublicPageState.Refused) loader.load(refresh = true)
+                }
+        }
     }
 
     fun load(refresh: Boolean = false) = loader.load(refresh)
@@ -129,6 +148,14 @@ class PublicProfileViewModel @Inject constructor(
 
     private fun isOwnHash(state: AuthState): Boolean =
         hash.isNotEmpty() && (state as? AuthState.Authenticated)?.user?.hash == hash
+
+    /** What Edit profile can change that the public profile shows. */
+    private data class OwnProfileFields(
+        val name: String,
+        val picture: String?,
+        val watchPrivate: Boolean,
+        val seenPrivate: Boolean
+    )
 
     private companion object {
         const val ARG_HASH = "hash"

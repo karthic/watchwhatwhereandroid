@@ -112,4 +112,20 @@ class AuthSessionTest {
         val carol = UserInfo(name = "Carol", id = "42")
         assertEquals(accountKey(carol), accountKey(carol.copy(hash = "5ade1931cf", watchPrivate = true)))
     }
+
+    // ── the site's placeholder emails ────────────────────────────────────
+
+    @Test
+    fun placeholderEmailsAreNeverTheAccountsEmail() {
+        assertTrue(isPlaceholderEmail("1b2c@ms.user"))
+        assertTrue(isPlaceholderEmail("1234567890@discord.user"))
+        assertTrue(isPlaceholderEmail("0f3a9c@apple.user"))
+        assertTrue(isPlaceholderEmail(" 0F3A9C@Apple.User "))
+        assertFalse(isPlaceholderEmail("ann@example.com"))
+        assertFalse(isPlaceholderEmail("ann@apple.com"))
+        for (email in listOf("1b2c@ms.user", "1234567890@discord.user", "0f3a9c@apple.user")) {
+            assertEquals(null, userInfoOf(MyInfo(id = "42", name = "Ann", email = email))!!.email)
+        }
+        assertEquals("ann@example.com", userInfoOf(MyInfo(id = "42", name = "Ann", email = "ann@example.com"))!!.email)
+    }
 }

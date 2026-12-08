@@ -28,8 +28,6 @@ object SiteLinks {
     /** Request Deletion: account deletion, or a title/artist removal request. */
     const val REQUEST_DELETION_PATH = "/delete"
     val requestDeletion: String = SITE_BASE_URL + "delete"
-    /** The website's own profile page (name, photo, watch and seen list privacy, emails). */
-    val profile: String = SITE_BASE_URL + "profile"
 }
 
 /**

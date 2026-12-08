@@ -41,6 +41,7 @@ import retrofit2.HttpException
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -123,6 +124,15 @@ class AuthRepository @Inject constructor(
      * the last known user, marked offline) instead of signing the user out.
      */
     suspend fun checkSession(): AuthState = sessionMutex.withLock { checkSessionLocked() }
+
+    /**
+     * Check the session again in the background, for example after the profile changed (the
+     * Account screen then shows the new name and photo). Finishes even if the screen that asked
+     * is closed meanwhile.
+     */
+    fun recheckSession() {
+        appScope.launch { checkSession() }
+    }
 
     /** A signed-in account is remembered on this device (it was signed in at the last check). */
     fun hasRememberedUser(): Boolean = prefs.contains(KEY_USER)
@@ -405,8 +415,8 @@ private const val GOOGLE_NOT_VERIFIED = "Google sign-in couldn't be verified. Pl
 
 /**
  * The signed-in user from a session check's myinfo, or null when it names nobody. The site's
- * placeholder emails (Microsoft, Discord) are left out; a site-relative photo is made absolute;
- * the watch and seen lists are private only when the site says "0" (spec F11.6).
+ * placeholder emails ([isPlaceholderEmail]) are left out; a site-relative photo is made
+ * absolute; the watch and seen lists are private only when the site says "0" (spec F11.6).
  */
 internal fun userInfoOf(info: MyInfo): UserInfo? {
     val name = listOf(info.name, info.nama, info.loginname, info.email).firstOrNull { !it.isNullOrBlank() }
@@ -414,7 +424,7 @@ internal fun userInfoOf(info: MyInfo): UserInfo? {
     return UserInfo(
         name = name,
         id = info.id?.takeIf { it.isNotBlank() },
-        email = info.email?.takeUnless { it.endsWith("@ms.user") || it.endsWith("@discord.user") },
+        email = info.email?.takeUnless { isPlaceholderEmail(it) },
         picture = absoluteUrl(info.picture),
         provider = info.provider,
         providerPrefs = (info.providerprefs as? JsonObject)?.entries?.mapNotNull { (source, status) ->
@@ -425,6 +435,18 @@ internal fun userInfoOf(info: MyInfo): UserInfo? {
         seenPrivate = isPrivateSetting(info.seenprivacy)
     )
 }
+
+/**
+ * An address the site made up for an account whose provider gave it none (getuser.php):
+ * <oid>@ms.user (Microsoft), <id>@discord.user (Discord), <hash>@apple.user (Sign in with Apple
+ * without a shared email). Never shown as the account's email.
+ */
+internal fun isPlaceholderEmail(email: String): Boolean {
+    val address = email.trim().lowercase(Locale.ROOT)
+    return PLACEHOLDER_EMAIL_DOMAINS.any { address.endsWith(it) }
+}
+
+private val PLACEHOLDER_EMAIL_DOMAINS = listOf("@ms.user", "@discord.user", "@apple.user")
 
 /** A users_data privacy value: private only when it is "0" (as viewuserlist reads it). */
 private fun isPrivateSetting(value: JsonElement?): Boolean =

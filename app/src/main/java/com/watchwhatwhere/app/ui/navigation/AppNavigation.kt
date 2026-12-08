@@ -85,6 +85,7 @@ import com.watchwhatwhere.app.ui.screens.AccountScreen
 import com.watchwhatwhere.app.ui.screens.ArtistScreen
 import com.watchwhatwhere.app.ui.screens.BrowseScreen
 import com.watchwhatwhere.app.ui.screens.CommunityListsScreen
+import com.watchwhatwhere.app.ui.screens.EditProfileScreen
 import com.watchwhatwhere.app.ui.screens.ForceUpdateScreen
 import com.watchwhatwhere.app.ui.screens.HomeScreen
 import com.watchwhatwhere.app.ui.screens.ListsScreen
@@ -150,6 +151,12 @@ sealed class Screen(val route: String) {
     object PublicUserList : Screen("user/{hash}/{listType}") {
         fun createRoute(hash: String, type: PublicUserListType) = "user/${Uri.encode(hash)}/${type.key}"
     }
+    /**
+     * Edit profile (spec F12.2): signed in only. Opened from the Account tab, from the user's own
+     * public profile and from the Lists tab's “Your watch/seen list is private”, so it can be on
+     * any tab's stack.
+     */
+    object EditProfile : Screen("edit_profile")
 }
 
 private data class Tab(
@@ -327,6 +334,9 @@ fun NavHostController.navigateToArtist(artistId: Long) = navigate(Screen.Artist.
 fun NavHostController.navigateToPublicList(hash: String) = navigate(Screen.PublicList.createRoute(hash))
 
 fun NavHostController.navigateToProfile(hash: String) = navigate(Screen.PublicProfile.createRoute(hash))
+
+/** Edit profile on top of the current screen (once, however often it is tapped). */
+fun NavHostController.navigateToEditProfile() = navigate(Screen.EditProfile.route) { launchSingleTop = true }
 
 /** Every bottom-bar destination (signed in or not). */
 private val TabRoutes = setOf(Screen.Home.route, Screen.Providers.route, Screen.Lists.route, Screen.Account.route, Screen.Login.route)
@@ -566,7 +576,7 @@ private fun AppNavHost(
                     onTitleClick = { navController.navigateToTitle(it) },
                     onCommunityListsClick = { navController.navigate(Screen.CommunityLists.route) },
                     onOpenPublicList = { navController.navigateToPublicList(it) },
-                    onEditProfile = { openWeb(SiteLinks.profile) }
+                    onEditProfile = { navController.navigateToEditProfile() }
                 )
                 AuthState.Unknown -> SessionCheckProgress()
                 AuthState.Unauthenticated -> RedirectToSignIn(navController, entry)
@@ -587,6 +597,7 @@ private fun AppNavHost(
                     onPrivacy = { openWeb(SiteLinks.privacy) },
                     onTerms = { openWeb(SiteLinks.terms) },
                     onAbout = { navController.navigate(Screen.About.route) },
+                    onEditProfile = { navController.navigateToEditProfile() },
                     onPublicProfile = state.user.hash?.let { hash -> { navController.navigateToProfile(hash) } }
                 )
                 AuthState.Unknown -> SessionCheckProgress()
@@ -689,8 +700,7 @@ private fun AppNavHost(
             PublicProfileScreen(
                 onUserListClick = { hash, type -> navController.navigate(Screen.PublicUserList.createRoute(hash, type)) },
                 onListClick = { navController.navigateToPublicList(it) },
-                // The website's profile page, where the name, photo and list privacy are set.
-                onEditProfile = { openWeb(SiteLinks.profile) },
+                onEditProfile = { navController.navigateToEditProfile() },
                 onBackClick = { navController.popBackStack() }
             )
         }
@@ -708,7 +718,30 @@ private fun AppNavHost(
                 onBackClick = { navController.popBackStack() }
             )
         }
+
+        // The account's own settings (spec F12): waits for the session check like the
+        // signed-in-only tabs, and closes when nobody is signed in or another account is.
+        composable(Screen.EditProfile.route) { entry ->
+            when (authState) {
+                is AuthState.Authenticated -> EditProfileScreen(
+                    onBackClick = { navController.popBackStack() },
+                    onClose = { navController.closeIfShown(entry) },
+                    onPublicProfileClick = { navController.navigateToProfile(it) }
+                )
+                AuthState.Unknown -> SessionCheckProgress()
+                AuthState.Unauthenticated -> LaunchedEffect(entry) { navController.closeIfShown(entry) }
+            }
+        }
     }
+}
+
+/**
+ * Close a signed-in-only screen opened on top of another one (Edit profile) when its account is
+ * gone: only when it is the screen on top, so a screen still fading out never closes another.
+ * Elsewhere in a back stack it closes itself when it is shown again.
+ */
+private fun NavHostController.closeIfShown(entry: NavBackStackEntry) {
+    if (currentBackStackEntry?.id == entry.id) popBackStack()
 }
 
 /**
