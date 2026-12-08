@@ -533,7 +533,7 @@ Not stored on the phone (memory only); offline → the error state with Try Agai
 - Top app bar “Community Lists”; first item the text “Discover curated lists shared by the WatchWhatWhere community”.
 - One card per list: list icon (decorative); list name (titleSmall, 2 lines, “Untitled List” when blank); meta “<n> title” / “<n> titles” and “· <age>” (left out when `updated_at` is 0, as `lists.js` does; the accessibility text then has no “updated” part) where age is “just now” (under 60 s), “<m>m ago”, “<h>h ago”, “<d>d ago” (under 7 days), else “MMM d, yyyy” (the website's `formatDate`); an owner chip (avatar 24 dp + name; “User” when blank) that opens the public profile when `owner.hash` is not empty.
 - Card tap opens the list page. Accessibility: one node “<name>, <n> titles, updated <spoken age>, by <owner>”, default action opens the list, custom action “View <owner>'s profile”. The spoken age is the age in whole words, so TalkBack/VoiceOver don't read the “m” of “5m ago” as metres: “just now”, “1 minute ago” / “<m> minutes ago”, “1 hour ago” / “<h> hours ago”, “1 day ago” / “<d> days ago” (same thresholds), else the date.
-- Paging: page 1, then the next page when the last 5 cards come into view, until `page >= pages`; `LoadMoreFooter` for errors. Pull to refresh reloads page 1.
+- Paging: page 1, then the next page when the last 5 cards come into view, until `page >= pages`; `LoadMoreFooter` for a failed next page. Pull to refresh reloads page 1; when it fails, the lists shown stay (and still page on) and a Snackbar says “Couldn't refresh the lists. <message>” (§1.4; for the site's `success:false` “Couldn't refresh the lists. Please try again later.”).
 - Empty: title “No public lists yet”, message signed in “Be the first to share one: make a list public in the Lists tab.”, signed out “Be the first to share one: sign in and make a list public.”
 - First-page failure: `ErrorScreen` with the message (`success:false` → “Couldn't load the lists. Please try again later.”) and Try Again.
 
@@ -607,7 +607,7 @@ Behaviour:
 - Opening loads `getprofile` (whole-screen progress; failure → `ErrorScreen` + Try Again). The name starts as `profilename`, else `name`, else the signed-in user's name.
 - Save sends one `updateprofile` with every field (and `profileimage` when a photo was picked). Success → Snackbar “Saved.”, the form takes the reply's values, and the session is checked again (`checkSession`) so the Account header shows the new name and photo (photo URLs carry `?v=<mtime>`, so no stale cache).
 - Refusal → Snackbar with the server's errors joined by “, ”; the form keeps the user's edits (and the picked photo) so the user can fix and save again. Network failure → the network message; edits kept.
-- Form fields survive rotation and process death (`SavedStateHandle`); a picked photo survives rotation but not process death (decision D8).
+- Form fields survive rotation and process death (`SavedStateHandle`); a picked photo survives rotation but not process death (decision D8). A photo picked while the profile is still loading is kept: when the system closed the app while the photo picker was open, the picker answers as the screen comes back, before the profile has loaded again; the loaded form (also after a failed load and Try Again) shows that photo, or F12.3's error, and Save sends it.
 - The screen belongs to the account that opened it: when that account signs out (or its session ends) or another account signs in, its data and draft are dropped and the screen closes. While the first session check is out (a restore after process death) it shows a progress indicator. Offline when it opens → the network error with Try Again, retried by itself when the connection comes back.
 - Coming back to your own public profile (F11.4) after a Save that changed the name, photo or list privacy reloads it in place.
 
@@ -664,12 +664,14 @@ The avatar builder (`avatar_settings`, `/img/templateavatars/avatars.json`) stay
 - Top app bar “Unmatched Titles”; first item the text “Watch links that haven't been matched to a title in our database yet.”
 - Poster grid (`PosterGridColumns`): the poster (`imageurl`, from the provider's own host; placeholder when missing or failing; an `http://` URL is loaded as `https://`, because the app allows HTTPS only (`network_security_config.xml`, `cleartextTrafficPermitted="false"`): on 2026-12-06 5,386 entries, all on `images2.vudu.com`, have `http://` poster URLs and that host serves the same images over HTTPS; 7,019 entries have no `imageurl`), the cost badge at the top-left (F6.4 badge texts), the provider logo (20 dp on a white circle, decorative) at the bottom-right, title (2 lines; “Untitled” when blank), year (the first 4-digit group of `releasedate`).
 - Card content description “<title>, <year>, <cost words> on <provider>”.
-- Infinite scroll with `LoadMoreFooter`; pull to refresh reloads from offset 0.
+- Infinite scroll with `LoadMoreFooter` for a failed next block; pull to refresh reloads from offset 0. When it fails, the titles shown stay (and still page on) and a Snackbar says “Couldn't refresh the titles. <message>” (§1.4).
 - Empty first page: “No unmatched titles right now.” First-page failure: `ErrorScreen`.
 
 #### F13.3 Detail sheet
 
 Tap a card → modal bottom sheet: poster (120 dp wide), title (titleLarge), year and cost badge, provider logo and name, description, “Cast: <a>, <b>, …” (non-blank names), and a filled button “Watch on <provider>” (`OpenInNew` icon) that opens `pageurl` with `openExternal`. The button is shown only for `https` URLs. (Unmatched links go straight to the provider, as on the website; there is no `/watch` redirect for them.)
+
+The open sheet survives rotation and process death: the screen keeps the entry itself (Android: `rememberSaveable` with a saver of its fields), not only its key, so after process death the sheet comes back with the screen at once although the list starts again from offset 0, and it never opens by itself when the user later scrolls to that block.
 
 #### F13.4 Content rule
 
