@@ -93,6 +93,23 @@ object ProfileSettingsJson {
         if (!photoBase64.isNullOrEmpty()) put("profileimage", photoBase64)
     }
 
+    /** What the welcome step saves when the name is left blank (the website's js/pages/welcome.js). */
+    const val WELCOME_DEFAULT_NAME = "User"
+
+    /**
+     * The welcome step's updateprofile (spec F12.5, as the website's welcome.js sends it): the
+     * name (blank: [WELCOME_DEFAULT_NAME]), the email opt-in, and the photo when one was picked.
+     * No privacy fields: the lists keep what they have.
+     */
+    fun welcomeFields(name: String, emailOptIn: Boolean, photoBase64: String?): Map<String, String> = buildMap {
+        put("func", "profile")
+        put("do", "get")
+        put("dowhat", "updateprofile")
+        put("profilename", name.trim().ifEmpty { WELCOME_DEFAULT_NAME })
+        put("emailoptin", flag(emailOptIn))
+        if (!photoBase64.isNullOrEmpty()) put("profileimage", photoBase64)
+    }
+
     /**
      * Read a getprofile or updateprofile reply. Throws [NotSignedInException] for an empty reply
      * (to be confirmed with a session check), [ServerMessageException] with the site's reasons

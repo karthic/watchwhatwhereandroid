@@ -107,6 +107,13 @@ class AuthRepository @Inject constructor(
     @Volatile private var lastAnsweredAt: Long? = null
     @Volatile private var lastCheckError: Exception? = null
     private val confirmer = SessionConfirmer()
+    private val welcome = WelcomeTracker()
+
+    /**
+     * The account ([accountKey]) whose welcome step is waiting to be shown (spec F12.5): the site
+     * said in this run that it was just made. Null when there is none.
+     */
+    val pendingWelcome: StateFlow<String?> = welcome.pending
 
     /**
      * When the server last answered a session check or a sign-in ([SystemClock.elapsedRealtime]),
@@ -137,6 +144,11 @@ class AuthRepository @Inject constructor(
     /** A signed-in account is remembered on this device (it was signed in at the last check). */
     fun hasRememberedUser(): Boolean = prefs.contains(KEY_USER)
 
+    /** The welcome step of [account] was saved or skipped: it doesn't come back. */
+    fun welcomeDone(account: String) {
+        welcome.done(account)
+    }
+
     /**
      * [SessionProbe]: a signed-in-only request got the "nobody is signed in" reply. A session
      * check decides what the user is told (and an ended session signs the app out, as at startup).
@@ -166,12 +178,13 @@ class AuthRepository @Inject constructor(
         val sentSession = sessionCookie()
         val result = try {
             val body = api.checkSession().string()
-            val user = parseUser(body)
+            val reply = parseSession(body)
             when {
-                user != null -> {
-                    saveLastUser(user)
+                reply != null -> {
+                    saveLastUser(reply.user)
                     answered()
-                    CheckResult(AuthState.Authenticated(user))
+                    welcome.onSignedIn(accountKey(reply.user), reply.isNew)
+                    CheckResult(AuthState.Authenticated(reply.user))
                 }
                 !noSessionAnswerApplies(sentSession, sessionCookie()) ->
                     // A sign-in set a new session while this request was out: keep it.
@@ -181,6 +194,7 @@ class AuthRepository @Inject constructor(
                     val hadAccount = accountEnded(_authState.value, hasRememberedUser())
                     cookieJar.clear(SESSION_COOKIES)
                     clearLastUser()
+                    welcome.signedOut()
                     // Forget that account's data as Sign out does. A website sign-in that is
                     // under way (its verifier) is kept: it is not that account's.
                     if (hadAccount) runSignOutHooks()
@@ -229,6 +243,7 @@ class AuthRepository @Inject constructor(
             cookieJar.clear(SESSION_COOKIES)
             clearLastUser()
             clearPending()
+            welcome.signedOut()
             runSignOutHooks()
             confirmer.reset()
             _authState.value = AuthState.Unauthenticated
@@ -256,11 +271,14 @@ class AuthRepository @Inject constructor(
             // (sent without the new cookie) can't answer "signed out" afterwards and clear it.
             return sessionMutex.withLock {
                 val body = api.loginWithProvider(fields = mapOf("provider" to "google", "accesstoken" to idToken)).string()
-                val user = parseUser(body)
-                if (user != null) {
+                val reply = parseSession(body)
+                if (reply != null) {
+                    val user = reply.user
                     saveLastUser(user)
                     answered()
                     confirmer.reset()
+                    // A new Google account: the sign-in reply is the one that says so (spec F12.5).
+                    welcome.onSignedIn(accountKey(user), reply.isNew)
                     _authState.value = AuthState.Authenticated(user)
                     SignInResult.Success
                 } else {
@@ -381,7 +399,14 @@ class AuthRepository @Inject constructor(
             null
         }
 
-    private fun parseUser(body: String): UserInfo? = decodeLogin(body)?.myinfo?.let(::userInfoOf)
+    /** A session reply's signed-in user and whether the site says the account is new. */
+    private class SessionReply(val user: UserInfo, val isNew: Boolean)
+
+    private fun parseSession(body: String): SessionReply? {
+        val info = decodeLogin(body)?.myinfo ?: return null
+        val user = userInfoOf(info) ?: return null
+        return SessionReply(user, WelcomeTracker.isNewAccount(info.isNew))
+    }
 
     private fun saveLastUser(user: UserInfo) {
         prefs.edit().putString(KEY_USER, json.encodeToString(UserInfo.serializer(), user)).apply()

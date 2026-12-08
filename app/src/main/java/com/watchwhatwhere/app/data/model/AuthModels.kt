@@ -75,7 +75,10 @@ data class MyInfo(
     /** "0" = the seen list is private; anything else or absent = public. */
     val seenprivacy: JsonElement? = null,
     @SerialName("providerPrefs")
-    val providerprefs: JsonElement? = null
+    val providerprefs: JsonElement? = null,
+    /** true only in the first session reply after the account was made (the site then forgets it). */
+    @SerialName("is_new")
+    val isNew: JsonElement? = null
 )
 
 @Serializable

@@ -35,12 +35,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -99,6 +102,8 @@ import com.watchwhatwhere.app.ui.screens.PublicUserListScreen
 import com.watchwhatwhere.app.ui.screens.SearchScreen
 import com.watchwhatwhere.app.ui.screens.TitleDetailScreen
 import com.watchwhatwhere.app.ui.screens.UnmatchedScreen
+import com.watchwhatwhere.app.ui.screens.WelcomeSheet
+import com.watchwhatwhere.app.ui.screens.WelcomeViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -390,7 +395,8 @@ private fun NavHostController.forgetAccountScreens(currentTab: String, signedIn:
 @Composable
 fun AppNavigation(
     navController: NavHostController = rememberNavController(),
-    viewModel: AppNavigationViewModel = hiltViewModel()
+    viewModel: AppNavigationViewModel = hiltViewModel(),
+    welcomeViewModel: WelcomeViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
     val authState by viewModel.authState.collectAsStateWithLifecycle()
@@ -426,6 +432,12 @@ fun AppNavigation(
     // Pages opened with the current activity (the request may finish after a rotation).
     LaunchedEffect(viewModel, context) {
         viewModel.pagesToOpen.collect { context.openWebPage(it) }
+    }
+
+    // App-wide messages: the welcome step's failed save (its sheet is closed by then).
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(welcomeViewModel, snackbarHostState) {
+        welcomeViewModel.messages.collect { snackbarHostState.showSnackbar(it, withDismissAction = true) }
     }
 
     val signedIn = authState is AuthState.Authenticated ||
@@ -466,6 +478,7 @@ fun AppNavigation(
     // Scaffold only reserves room for the bottom bar.
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             NavigationBar {
                 tabs.forEach { tab ->
@@ -533,6 +546,23 @@ fun AppNavigation(
                 openSignedIn = { path -> viewModel.openSignedIn(path) }
             )
         }
+    }
+
+    // A new account's welcome step (spec F12.5), once, over the current screen after the
+    // sign-in navigation has finished.
+    val welcome by welcomeViewModel.state.collectAsStateWithLifecycle()
+    val welcomeOnline by welcomeViewModel.isOnline.collectAsStateWithLifecycle()
+    val onSignIn = currentRoute == Screen.Login.route || currentRoute == Screen.LoginAndReturn.route
+    if (welcome.account != null && authState is AuthState.Authenticated && !onSignIn) {
+        WelcomeSheet(
+            state = welcome,
+            online = welcomeOnline,
+            onName = welcomeViewModel::setName,
+            onEmailOptIn = welcomeViewModel::setEmailOptIn,
+            onPickPhoto = welcomeViewModel::pickPhoto,
+            onGetStarted = welcomeViewModel::getStarted,
+            onSkip = welcomeViewModel::skip
+        )
     }
 }
 

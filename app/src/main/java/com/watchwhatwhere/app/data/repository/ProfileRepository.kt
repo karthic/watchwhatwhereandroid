@@ -314,6 +314,14 @@ class ProfileRepository @Inject constructor(
         profileSettings(ProfileSettingsJson.updateFields(form, photoBase64))
     }
 
+    /**
+     * The welcome step of a new account (spec F12.5): the name, the email opt-in and the photo
+     * when one was picked, in one updateprofile ([ProfileSettingsJson.welcomeFields]).
+     */
+    suspend fun saveWelcome(name: String, emailOptIn: Boolean, photoBase64: String?): Result<ProfileSettings> = resultOf {
+        profileSettings(ProfileSettingsJson.welcomeFields(name, emailOptIn, photoBase64))
+    }
+
     /** POST a profile request and read the profile it answers with ([ProfileSettingsJson.settings]). */
     private suspend fun profileSettings(fields: Map<String, String>): ProfileSettings {
         val body = api.postAction(fields).string()
