@@ -362,6 +362,7 @@ Unit tests: title-id order; `{}` `maintitle`/`episodeinfo` decode to null; the f
 - **Single episode** (`single`): one line “<label> “<name>”” (without the quoted name when blank), then a wrapping row of provider chips, one per tile: logo (32 dp on the white logo tile, decorative), provider name, cost badge. Chip content description “Watch <label> on <provider>, <cost words>” (+ “, hidden in your preferences”). Tap opens that tile's row link.
 - **Several episodes**: a horizontal row of tiles in the style of the existing `StreamingLogo` (72 dp wide, logo 64 dp on the white tile, cost badge at the top), with “<n> episode” / “<n> episodes” under the logo. Tile content description “<provider>, <cost words>, <n> episodes” (+ hidden), click label “Show episodes”. Tap opens a modal bottom sheet:
   - title “<provider>”, subtitle “<Cost words capitalised> · <n> episodes”;
+  - (in the tile description and the subtitle, as under the logo, a tile with one episode says “1 episode”);
   - one row per episode (min 48 dp): “<label> · <name>” (label alone when the name is blank), trailing `OpenInNew` icon (decorative); row content description “<label>, <name>, opens <provider>”; tap opens the link (the sheet stays open).
 - Cost badge text (the website's `getViewcostBadgeText`): `free` and `ads` → “FREE”, `sub` and `subscription` → “SUB”, `plus` → “PLUS”, `rent` → “RENT”, `buy` → “BUY”, anything else → “WATCH”. Colours: `CostBadgeColors.forCost`, with `ads` using the free colours.
 - Cost words (accessibility and sheet subtitle): free → “free”, ads → “free with ads”, sub/subscription → “subscription”, plus → “add-on”, rent → “rent”, buy → “buy”, other → “watch”.
@@ -374,6 +375,10 @@ Part of the title page: loading, saved copy and errors are the page's. Signed ou
 #### F6.6 Free badge on episode cards
 
 The website gives each episode card the “Free” poster badge when that episode has an `episodewatch` entry with `viewcost` exactly `free` (`episodeWatchWu`, `mediaCard.js` `wu.includes("free")`; `ads` does not count). Episode cards in the Episodes section show the existing “FREE” poster badge in that case, and the card's content description gains “, free”.
+
+- An episode's entries are found by its key `ewId(episodeid)`, else `ewId(id)` (`renderEpisodesCarousel`); the entries' key is `ewId(episodeid)`.
+- When the title JSON has an `episodewatch` array (also `[]`), only it counts: an episode without entries has no badge.
+- When it has none (missing or not an array: a file from before 2026-12-03), the card keeps the episode's own list (`mediaCard.js` `normalize`: the episode's `wu`, else `episodeinfo.wu`) and shows the badge when that list contains the string `free` (`render/title.php` `ssrtEpisodes`, lines 910-920).
 
 ---
 
@@ -418,6 +423,7 @@ A header above the genre chips / grid, scrolling with the content:
   - meta row: company country as the flag emoji of the ISO code plus the upper-case code (“🇺🇸 US”), content description “Country: <country name in the device language>” (`Locale("", code).displayCountry`; no flag for codes that are not two letters A-Z); a “Website” text button with the `OpenInNew` icon when `homepage` is an `http(s)` URL, click label “Open <name>'s website”, opened with `openWebPage`.
 - Description (bodyMedium) under the row: collapsed to 4 lines with an ellipsis; a “Show more” / “Show less” text button (48 dp) appears only when the text is longer; the expanded state survives rotation. Blank-line paragraph breaks are kept. `*words*` (single asterisks around text without a line break) is shown in italics without the asterisks; nothing else is interpreted (no links).
 - Every missing field is left out; with no info at all the screen looks as today.
+- The header is the first item of the scrolling content in every state: above the genre chips (provider) and the grid, and above the loading indicator, the empty state or the first-page error, which then fill the rest of the screen under it. Pull to refresh and Retry of the first page also load the info again (a failed reload keeps the header shown).
 
 Unit tests: info parsing (`{}`, missing `source`/`id`), the italics renderer, flag from code.
 
@@ -622,7 +628,7 @@ Behaviour:
   - “Display name” field, prefilled with the account name, placeholder “What should we call you?”;
   - checkbox, checked by default as on the website: “🍿 Keep me in the loop! Send me the latest picks, new features, and exclusive offers”;
   - buttons “Get started” (filled) and “Skip for now” (text).
-- “Get started” sends `updateprofile` with `profilename` (blank → “User”, the website's behaviour), `emailoptin`, and `profileimage` when picked (no privacy fields, like the website). Button text “Saving…” while it runs. Then the sheet closes whatever the result; on failure Snackbar “Couldn't save your profile. You can change it any time in Account > Edit profile.”; on success the session is checked again.
+- “Get started” sends `updateprofile` with `profilename` (blank → “User”, the website's behaviour), `emailoptin`, and `profileimage` when picked (no privacy fields, like the website). Button text “Saving…” while it runs. It is disabled while offline and while a picked photo is being prepared (§1.4); “Skip for now” always works. Then the sheet closes whatever the result; on failure Snackbar “Couldn't save your profile. You can change it any time in Account > Edit profile.”; on success the session is checked again.
 - “Skip for now”, swipe down or Back close it without a request. It never comes back for that account on this phone.
 - Fields survive rotation.
 
@@ -1247,7 +1253,7 @@ Each line is at least one unit test; fixtures are JSON copied from the shapes in
 - **F2** `UpdateBanner.shouldShow` truth table.
 - **F4** signed-out title state: action bar model present, no tag request.
 - **F5** episode title id order; `{}` `maintitle`/`episodeinfo`; the title 1443950 fixture.
-- **F6** `ewId`/`ewNum`; grouping, dedupe, labels (`S2E4`, `S2`, `Specials E3`, `Specials`), row order, tile order, `single`, preference order with hidden tiles; watch URL bytes (`{"id":1668068,"wid":5223278}` → its Base64); the free badge rule (`free` yes, `ads` no).
+- **F6** `ewId`/`ewNum`; grouping, dedupe, labels (`S2E4`, `S2`, `Specials E3`, `Specials`), row order, tile order, `single`, preference order with hidden tiles; watch URL bytes (`{"id":1668068,"wid":5223278}` → its Base64); the free badge rule (`free` yes, `ads` no; without an `episodewatch` array the episode's `wu` list decides).
 - **F7** `supportsGenres`.
 - **F8** provider search filter (case, accents, source id, blank).
 - **F9** info parsing; italics renderer; flag from country code.
