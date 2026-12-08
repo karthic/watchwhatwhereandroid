@@ -5,6 +5,8 @@ import com.watchwhatwhere.app.data.cache.ResponseCache
 import com.watchwhatwhere.app.data.model.ArtistDetail
 import com.watchwhatwhere.app.data.model.ArtistSearchResult
 import com.watchwhatwhere.app.data.model.HomeResponse
+import com.watchwhatwhere.app.data.model.PageInfo
+import com.watchwhatwhere.app.data.model.PageInfoJson
 import com.watchwhatwhere.app.data.model.Provider
 import com.watchwhatwhere.app.data.model.SearchResult
 import com.watchwhatwhere.app.data.model.TitleDetail
@@ -193,6 +195,29 @@ class TitleRepository @Inject constructor(
             if (offset > 0) api.getProdCompanyTitlesWithOffset(companyId, offset) else api.getProdCompanyTitles(companyId)
         }
     }
+
+    // ── Info headers of provider and company pages (spec F9) ──────────────
+
+    /**
+     * A streaming service's info header (/jsonc/prov/<source>/info), saved like its titles: the
+     * saved copy first, then the fresh one. Null (no info, not an error) for {}, a missing file
+     * or an info without its source; a failure shows as [Resource.Failed] (the page goes on
+     * without a header).
+     */
+    fun providerInfo(source: String): Flow<Resource<PageInfo?>> = loader.load(
+        key = "provinfo_$source",
+        fetch = { api.getProviderInfo(source) },
+        parse = { Parsed.Ok(PageInfoJson.provider(SiteJson.parse(it))) },
+        notFound = Parsed.Ok(null)
+    )
+
+    /** A production company's info header (/jsonc/prod/<id>/info), as [providerInfo]. */
+    fun prodCompanyInfo(companyId: Long): Flow<Resource<PageInfo?>> = loader.load(
+        key = "prodinfo_$companyId",
+        fetch = { api.getProdCompanyInfo(companyId) },
+        parse = { Parsed.Ok(PageInfoJson.company(SiteJson.parse(it))) },
+        notFound = Parsed.Ok(null)
+    )
 
     // ── Search ──────────────────────────────────────────────────────────────
 

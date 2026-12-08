@@ -7,12 +7,17 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -20,18 +25,25 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.watchwhatwhere.app.data.model.PageInfo
 import com.watchwhatwhere.app.data.model.TitleItem
 import com.watchwhatwhere.app.data.repository.Paginator
+import com.watchwhatwhere.app.data.repository.Resource
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.data.repository.userMessage
 import com.watchwhatwhere.app.ui.components.EmptyState
 import com.watchwhatwhere.app.ui.components.ErrorScreen
+import com.watchwhatwhere.app.ui.components.InfoHeader
 import com.watchwhatwhere.app.ui.components.LoadMoreEffect
 import com.watchwhatwhere.app.ui.components.LoadMoreFooter
 import com.watchwhatwhere.app.ui.components.PosterGridColumns
 import com.watchwhatwhere.app.ui.components.TitleCard
+import com.watchwhatwhere.app.ui.components.fullBleed
+import com.watchwhatwhere.app.ui.components.stateItem
+import com.watchwhatwhere.app.ui.components.stateItemHeight
 import com.watchwhatwhere.app.ui.theme.Dimens
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,7 +66,9 @@ data class ProdCompanyUiState(
     /** Loaded and the company has no titles: not an error. */
     val isEmpty: Boolean = false,
     /** Some pages are copies saved on this phone (offline): when the oldest was saved. */
-    val savedAt: Long? = null
+    val savedAt: Long? = null,
+    /** The company's info header (logo, country, website, description); null = none (spec F9). */
+    val info: PageInfo? = null
 )
 
 @HiltViewModel
@@ -68,6 +82,7 @@ class ProdCompanyViewModel @Inject constructor(
 
     private var currentCompanyId: Long? = null
     private val paginator = Paginator<TitleItem, Long>(viewModelScope, keyOf = { it.id })
+    private var infoJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -105,21 +120,39 @@ class ProdCompanyViewModel @Inject constructor(
     private fun load(companyId: Long, companyName: String) {
         if (companyId == currentCompanyId) return
         currentCompanyId = companyId
-        _uiState.update { it.copy(companyName = companyName) }
+        _uiState.update { it.copy(companyName = companyName, info = null) }
         paginator.restart { page -> repository.prodCompanyPage(companyId, page) }
+        loadInfo(companyId)
+    }
+
+    /**
+     * The info header, next to the first block of titles (they never wait for it). A saved
+     * copy shows first; a failure leaves the header as it is (none, or the one shown).
+     */
+    private fun loadInfo(companyId: Long) {
+        infoJob?.cancel()
+        infoJob = viewModelScope.launch {
+            repository.prodCompanyInfo(companyId).collect { result ->
+                if (result is Resource.Data && currentCompanyId == companyId) {
+                    _uiState.update { it.copy(info = result.value) }
+                }
+            }
+        }
     }
 
     fun loadMore() {
         paginator.loadMore()
     }
 
-    /** Load the page that failed again. */
+    /** Load the page that failed again (the first one: the info header too). */
     fun retry() {
+        if (_uiState.value.titles.isEmpty()) currentCompanyId?.let { loadInfo(it) }
         paginator.retry()
     }
 
     /** Pull to refresh: reload from the first page, keeping the titles shown until it arrives. */
     fun refresh() {
+        currentCompanyId?.let { loadInfo(it) }
         paginator.refresh()
     }
 
@@ -151,6 +184,10 @@ fun ProductionCompanyScreen(
         onLoadMore = viewModel::loadMore
     )
 
+    val info = uiState.info
+    // Without a name from the link, the info's name (spec F9.2).
+    val barTitle = uiState.companyName.ifBlank { info?.name.orEmpty() }.ifBlank { "Production Company" }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         // Content keeps clear of side system bars and camera cutouts in landscape.
@@ -159,9 +196,10 @@ fun ProductionCompanyScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = uiState.companyName.ifBlank { "Production Company" },
+                        text = barTitle,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() }
                     )
                 },
                 navigationIcon = {
@@ -175,55 +213,94 @@ fun ProductionCompanyScreen(
             )
         }
     ) { paddingValues ->
-        Box(
+        PullToRefreshBox(
+            isRefreshing = uiState.isRefreshing,
+            onRefresh = viewModel::refresh,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
                 .consumeWindowInsets(paddingValues)
         ) {
-            val error = uiState.error
-            when {
-                uiState.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                error != null -> ErrorScreen(message = error.userMessage(), onRetry = viewModel::retry)
-                uiState.isEmpty -> EmptyState(
-                    icon = Icons.Outlined.Movie,
-                    title = "No titles from this company yet"
-                )
-                else -> PullToRefreshBox(
-                    isRefreshing = uiState.isRefreshing,
-                    onRefresh = viewModel::refresh,
-                    modifier = Modifier.fillMaxSize()
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                // The info header scrolls with the titles (spec F9.2). The loading, error and
+                // empty states fill the rest of the screen under it.
+                var headerHeight by remember { mutableStateOf(0.dp) }
+                // Under the header: the grid's 12 dp gap, and its 12 dp bottom padding.
+                val stateHeight = stateItemHeight(maxHeight, headerHeight + 24.dp)
+                val density = LocalDensity.current
+                val error = uiState.error
+                LazyVerticalGrid(
+                    columns = PosterGridColumns,
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = Dimens.ScreenPadding,
+                        end = Dimens.ScreenPadding,
+                        bottom = Dimens.ScreenPadding
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // The same poster grid as Browse and the streaming services' titles.
-                    LazyVerticalGrid(
-                        columns = PosterGridColumns,
-                        state = gridState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(Dimens.ScreenPadding),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        val savedAt = uiState.savedAt
-                        if (savedAt != null) {
-                            item(key = "saved", span = { GridItemSpan(maxLineSpan) }) {
-                                SavedCopyNotice(savedAt = savedAt, error = null, onRetry = viewModel::refresh)
+                    item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+                        Column(
+                            Modifier
+                                .fullBleed(Dimens.ScreenPadding)
+                                .onSizeChanged { headerHeight = with(density) { it.height.toDp() } }
+                        ) {
+                            if (info != null) {
+                                InfoHeader(
+                                    info = info,
+                                    name = info.name ?: barTitle,
+                                    logoUrl = info.logoUrl,
+                                    placeholderIcon = Icons.Outlined.Business,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            val savedAt = uiState.savedAt
+                            if (savedAt != null && !uiState.isLoading && error == null) {
+                                SavedCopyNotice(
+                                    savedAt = savedAt,
+                                    error = null,
+                                    onRetry = viewModel::refresh,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = Dimens.ScreenPadding, vertical = 4.dp)
+                                )
                             }
                         }
-                        // Titles are unique (the paginator drops repeats), so the id is a safe key.
-                        items(uiState.titles, key = { it.id }) { title ->
-                            TitleCard(
-                                title = title,
-                                onClick = { onTitleClick(title.id) },
-                                modifier = Modifier.fillMaxWidth()
+                    }
+                    when {
+                        uiState.isLoading -> stateItem(stateHeight) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                        error != null -> stateItem(stateHeight) {
+                            ErrorScreen(message = error.userMessage(), onRetry = viewModel::retry)
+                        }
+                        uiState.isEmpty -> stateItem(stateHeight) {
+                            EmptyState(
+                                icon = Icons.Outlined.Movie,
+                                title = "No titles from this company yet"
                             )
                         }
-                        if (uiState.isLoadingMore || uiState.loadMoreError != null) {
-                            item(key = "footer", span = { GridItemSpan(maxLineSpan) }, contentType = "footer") {
-                                LoadMoreFooter(
-                                    isLoading = uiState.isLoadingMore,
-                                    error = uiState.loadMoreError,
-                                    onRetry = viewModel::retry
+                        else -> {
+                            // Titles are unique (the paginator drops repeats), so the id is a safe key.
+                            items(uiState.titles, key = { it.id }, contentType = { "title" }) { title ->
+                                TitleCard(
+                                    title = title,
+                                    onClick = { onTitleClick(title.id) },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
+                            }
+                            if (uiState.isLoadingMore || uiState.loadMoreError != null) {
+                                item(key = "footer", span = { GridItemSpan(maxLineSpan) }, contentType = "footer") {
+                                    LoadMoreFooter(
+                                        isLoading = uiState.isLoadingMore,
+                                        error = uiState.loadMoreError,
+                                        onRetry = viewModel::retry
+                                    )
+                                }
                             }
                         }
                     }

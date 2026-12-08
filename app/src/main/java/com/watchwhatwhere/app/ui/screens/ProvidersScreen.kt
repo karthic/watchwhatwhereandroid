@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -43,15 +44,20 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -64,24 +70,30 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.watchwhatwhere.app.data.model.AuthState
+import com.watchwhatwhere.app.data.model.PageInfo
 import com.watchwhatwhere.app.data.model.ProviderInfo
 import com.watchwhatwhere.app.data.model.TitleItem
 import com.watchwhatwhere.app.data.repository.AdultFilter
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
 import com.watchwhatwhere.app.data.repository.Paginator
+import com.watchwhatwhere.app.data.repository.Resource
 import com.watchwhatwhere.app.data.repository.TitleRepository
 import com.watchwhatwhere.app.ui.TestTags
 import com.watchwhatwhere.app.ui.components.EmptyState
 import com.watchwhatwhere.app.ui.components.ErrorScreen
 import com.watchwhatwhere.app.ui.components.GenreChipRow
+import com.watchwhatwhere.app.ui.components.InfoHeader
 import com.watchwhatwhere.app.ui.components.LoadMoreEffect
 import com.watchwhatwhere.app.ui.components.LoadMoreFooter
 import com.watchwhatwhere.app.ui.components.PosterGridColumns
 import com.watchwhatwhere.app.ui.components.PosterImage
 import com.watchwhatwhere.app.ui.components.SavedCopyBanner
 import com.watchwhatwhere.app.ui.components.TitleCard
+import com.watchwhatwhere.app.ui.components.fullBleed
 import com.watchwhatwhere.app.ui.components.getErrorMessage
+import com.watchwhatwhere.app.ui.components.stateItem
+import com.watchwhatwhere.app.ui.components.stateItemHeight
 import com.watchwhatwhere.app.ui.theme.Dimens
 import com.watchwhatwhere.app.ui.theme.LogoTile
 import com.watchwhatwhere.app.ui.theme.ScreenInsets
@@ -123,7 +135,9 @@ data class ProvidersUiState(
     /** Some pages shown are copies saved on this phone. */
     val titlesSavedAt: Long? = null,
     val canLoadMore: Boolean = false,
-    val selectedGenre: String? = null
+    val selectedGenre: String? = null,
+    /** The opened service's info header (logo, website, description); null = none (spec F9). */
+    val providerInfo: PageInfo? = null
 )
 
 /** The cost group of a service ("other" when the configuration gives none). */
@@ -155,6 +169,7 @@ class ProvidersViewModel @Inject constructor(
     private val prefs = MutableStateFlow<Map<String, String>>(emptyMap())
     private var prefsJob: Job? = null
     private var configJob: Job? = null
+    private var infoJob: Job? = null
 
     val genres: List<String>
         get() = configRepository.config.value?.content?.genres.orEmpty()
@@ -279,8 +294,11 @@ class ProvidersViewModel @Inject constructor(
     private fun selectProvider(provider: ProviderInfo, genre: String?) {
         savedStateHandle[KEY_PROVIDER] = provider.source
         savedStateHandle[KEY_GENRE] = genre
+        // Another genre of the same service keeps its info header; another service loads its own.
+        val sameService = _uiState.value.selectedProvider?.source == provider.source
         _uiState.update {
             it.copy(
+                providerInfo = if (sameService) it.providerInfo else null,
                 selectedProvider = provider,
                 titles = emptyList(),
                 titlesLoading = true,
@@ -295,10 +313,29 @@ class ProvidersViewModel @Inject constructor(
             )
         }
         titlesPaginator.restart { page -> titleRepository.providerPage(provider.source, genre, page) }
+        if (!sameService) loadProviderInfo(provider.source)
+    }
+
+    /**
+     * The opened service's info header, next to its first block of titles (they never wait for
+     * it). A saved copy shows first; a failure leaves the header as it is (none, or the one shown).
+     */
+    private fun loadProviderInfo(source: String) {
+        infoJob?.cancel()
+        infoJob = viewModelScope.launch {
+            titleRepository.providerInfo(source).collect { result ->
+                if (result is Resource.Data) {
+                    _uiState.update {
+                        if (it.selectedProvider?.source == source) it.copy(providerInfo = result.value) else it
+                    }
+                }
+            }
+        }
     }
 
     fun clearProvider() {
         titlesPaginator.cancel()
+        infoJob?.cancel()
         savedStateHandle.remove<String>(KEY_PROVIDER)
         savedStateHandle.remove<String>(KEY_GENRE)
         _uiState.update {
@@ -313,7 +350,8 @@ class ProvidersViewModel @Inject constructor(
                 titlesEmpty = false,
                 titlesSavedAt = null,
                 canLoadMore = false,
-                selectedGenre = null
+                selectedGenre = null,
+                providerInfo = null
             )
         }
     }
@@ -328,13 +366,17 @@ class ProvidersViewModel @Inject constructor(
         titlesPaginator.loadMore()
     }
 
-    /** Load the page of titles that failed again. */
+    /** Load the page of titles that failed again (the first one: the info header too). */
     fun retryTitles() {
+        val state = _uiState.value
+        val source = state.selectedProvider?.source
+        if (source != null && state.titles.isEmpty()) loadProviderInfo(source)
         titlesPaginator.retry()
     }
 
-    /** Pull to refresh the opened service's titles. */
+    /** Pull to refresh the opened service's titles and its info header. */
     fun refreshTitles() {
+        _uiState.value.selectedProvider?.source?.let { loadProviderInfo(it) }
         titlesPaginator.refresh()
     }
 
@@ -603,7 +645,14 @@ private fun ProviderTitleBrowser(
         contentWindowInsets = ScreenInsets.content,
         topBar = {
             TopAppBar(
-                title = { Text(provider.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Text(
+                        text = provider.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to providers")
@@ -621,17 +670,6 @@ private fun ProviderTitleBrowser(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            if (genres.isNotEmpty()) {
-                GenreChipRow(
-                    genres = genres,
-                    selected = uiState.selectedGenre,
-                    onSelect = { genre ->
-                        scope.launch { gridState.scrollToItem(0) }
-                        onGenreSelect(genre)
-                    },
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-            }
             uiState.titlesSavedAt?.let { savedAt ->
                 SavedCopyBanner(savedAt = savedAt, onRetry = onRefresh)
             }
@@ -642,55 +680,97 @@ private fun ProviderTitleBrowser(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                when {
-                    uiState.titlesLoading -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
-                    }
-                    uiState.titlesError != null -> {
-                        ErrorScreen(message = getErrorMessage(uiState.titlesError), onRetry = onRetry)
-                    }
-                    uiState.titlesEmpty || uiState.titles.isEmpty() -> {
-                        val genre = uiState.selectedGenre
-                        EmptyState(
-                            icon = Icons.Outlined.Movie,
-                            title = if (genre != null) "No $genre titles on ${provider.label}" else "No titles found on ${provider.label}",
-                            message = if (genre != null) "Try another genre." else null,
-                            actionLabel = if (genre != null) "Show all genres" else null,
-                            onAction = if (genre != null) {
-                                { onGenreSelect(null) }
-                            } else {
-                                null
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    // The info header and the genre chips scroll with the titles (spec F9.2).
+                    // The loading, error and empty states fill the rest of the screen under them.
+                    var headerHeight by remember { mutableStateOf(0.dp) }
+                    // Under the header: the grid's 12 dp gap, and its 12 dp bottom padding.
+                    val stateHeight = stateItemHeight(maxHeight, headerHeight + 24.dp)
+                    val density = LocalDensity.current
+                    val info = uiState.providerInfo
+                    val error = uiState.titlesError
+                    LazyVerticalGrid(
+                        columns = PosterGridColumns,
+                        state = gridState,
+                        contentPadding = PaddingValues(
+                            start = Dimens.ScreenPadding,
+                            end = Dimens.ScreenPadding,
+                            bottom = Dimens.ScreenPadding
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+                            Column(
+                                Modifier
+                                    .fullBleed(Dimens.ScreenPadding)
+                                    .onSizeChanged { headerHeight = with(density) { it.height.toDp() } }
+                            ) {
+                                if (info != null) {
+                                    InfoHeader(
+                                        info = info,
+                                        name = info.name ?: provider.label,
+                                        logoUrl = info.logoUrl ?: provider.logoUrl,
+                                        placeholderIcon = Icons.Outlined.LiveTv,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                if (genres.isNotEmpty()) {
+                                    GenreChipRow(
+                                        genres = genres,
+                                        selected = uiState.selectedGenre,
+                                        onSelect = { genre ->
+                                            scope.launch { gridState.scrollToItem(0) }
+                                            onGenreSelect(genre)
+                                        },
+                                        modifier = Modifier.padding(bottom = 4.dp)
+                                    )
+                                }
                             }
-                        )
-                    }
-                    else -> {
-                        LazyVerticalGrid(
-                            columns = PosterGridColumns,
-                            state = gridState,
-                            contentPadding = PaddingValues(Dimens.ScreenPadding),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(uiState.titles, key = { it.id }, contentType = { "title" }) { title ->
-                                TitleCard(
-                                    title = title,
-                                    onClick = { onTitleClick(title.id) }
+                        }
+                        when {
+                            uiState.titlesLoading -> stateItem(stateHeight) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            }
+                            error != null -> stateItem(stateHeight) {
+                                ErrorScreen(message = getErrorMessage(error), onRetry = onRetry)
+                            }
+                            uiState.titlesEmpty || uiState.titles.isEmpty() -> stateItem(stateHeight) {
+                                val genre = uiState.selectedGenre
+                                EmptyState(
+                                    icon = Icons.Outlined.Movie,
+                                    title = if (genre != null) "No $genre titles on ${provider.label}" else "No titles found on ${provider.label}",
+                                    message = if (genre != null) "Try another genre." else null,
+                                    actionLabel = if (genre != null) "Show all genres" else null,
+                                    onAction = if (genre != null) {
+                                        { onGenreSelect(null) }
+                                    } else {
+                                        null
+                                    }
                                 )
                             }
-                            if (uiState.titlesLoadingMore || uiState.titlesLoadMoreError != null) {
-                                item(
-                                    key = "footer",
-                                    span = { GridItemSpan(maxLineSpan) },
-                                    contentType = "footer"
-                                ) {
-                                    LoadMoreFooter(
-                                        isLoading = uiState.titlesLoadingMore,
-                                        error = uiState.titlesLoadMoreError,
-                                        onRetry = onRetry
+                            else -> {
+                                items(uiState.titles, key = { it.id }, contentType = { "title" }) { title ->
+                                    TitleCard(
+                                        title = title,
+                                        onClick = { onTitleClick(title.id) }
                                     )
+                                }
+                                if (uiState.titlesLoadingMore || uiState.titlesLoadMoreError != null) {
+                                    item(
+                                        key = "footer",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "footer"
+                                    ) {
+                                        LoadMoreFooter(
+                                            isLoading = uiState.titlesLoadingMore,
+                                            error = uiState.titlesLoadMoreError,
+                                            onRetry = onRetry
+                                        )
+                                    }
                                 }
                             }
                         }

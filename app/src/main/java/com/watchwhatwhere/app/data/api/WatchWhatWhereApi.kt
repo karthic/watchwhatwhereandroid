@@ -116,6 +116,15 @@ interface WatchWhatWhereApi {
         @Path("offset") offset: Int
     ): Response<ResponseBody>
 
+    /**
+     * A production company's info header (spec F9): {id, nama, logo_path, logo_path_small,
+     * origin_country, homepage, description}; {} when the site has none.
+     */
+    @GET("jsonc/prod/{companyId}/info")
+    suspend fun getProdCompanyInfo(
+        @Path("companyId") companyId: Long
+    ): Response<ResponseBody>
+
     /** A title page; HTTP 200 {"error":true,"a":1} when it is hidden or doesn't exist. */
     @GET("jsonc/title/{titleId}")
     suspend fun getTitleDetail(
@@ -211,5 +220,14 @@ interface WatchWhatWhereApi {
         @Path("source") source: String,
         @Path("genre") genre: String,
         @Path("offset") offset: Int
+    ): Response<ResponseBody>
+
+    /**
+     * A streaming service's info header (spec F9): {source, nama, logo, homepage, description};
+     * {} when the site has none.
+     */
+    @GET("jsonc/prov/{source}/info")
+    suspend fun getProviderInfo(
+        @Path("source") source: String
     ): Response<ResponseBody>
 }
