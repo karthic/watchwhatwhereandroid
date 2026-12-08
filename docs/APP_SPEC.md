@@ -732,6 +732,7 @@ Other HTTP:
 - Room card (full width, min 72 dp): name (titleMedium, 2 lines); badges: role for favorites and my rooms — “Owner” (`is_owner` 1 or `"1"`), else “Host” (`ishost` `yes`), else “Mod” (`ismod` `yes`), else “Member”; privacy icon (lock “Private” / globe “Public”); description (2 lines; “No description” when blank); footer: person icon + `owner_name`; “<n> online” with a green dot when the live count is above 0.
 - Card accessibility: one node “<name>, <role>, <Public|Private>, <n> online, by <owner>. <description>” (role and count parts only when present); click label “Open room”.
 - Live counts: `room_counts.php` after the list loads, on pull to refresh, and when the screen starts again (`ON_START`); failures just hide the counts.
+- Coming back from a room, the list reloads in the background (the cards stay while it loads), so a new favorite, a new room or a deleted room shows at once.
 - Pull to refresh reloads the list and the counts. The list reloads when the account changes.
 - Empty: “No rooms yet! Be the first to create one.” (+ “Create room” button when signed in).
 - Failure: `ErrorScreen` “Couldn't load rooms. <message>” + Try Again. Offline: the same (rooms are never cached).
@@ -771,6 +772,8 @@ States: **Preparing** → (**PasswordRequired**) → **Connecting** → **Authen
    - anything else → title “Cannot join room”, text = the message, button “Back to Rooms”.
 6. **Joined**: the room UI (F14.7). Errors after this point are system messages “⚠️ <message>” in the chat, except: a message containing “banned” → Ended(Banned); “Room not found” → Ended(NotFound).
 7. **Ended(Kicked)**: on `kicked` → dialog with its message (“You have been kicked from this room” / “You have been banned from this room”), “OK” → back to the Rooms list; never reconnect.
+
+Every one of these screens has the top bar's back arrow “Back to Rooms”; its title is the room's name once it is known (`joinroom`'s `nama`, then `room_state`), and empty before.
 
 The flow differs from the website on purpose in two places: the app knows whether it is signed in, so it calls `joinroom` before `getauth`, and it always takes a fresh token right before connecting (the website can reuse a token fetched before the password prompt, which fails after 60 s; decision D16).
 
@@ -812,10 +815,11 @@ The bottom bar is hidden on this screen. Both orientations are supported (decisi
 - Empty: “No videos queued”.
 - **Add** (only when the user can queue): field placeholder “YouTube video or playlist URL…”, button “Add”.
   1. Video id first: the text is an 11-character id `^[A-Za-z0-9_-]{11}$`, or matches (case-insensitive) `^(?:https?://)?(?:www\.|m\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be)/(?:(?:.*?(?:\bv=|\bvi=|v%3D|vi%3D))|(?:embed|v|e|shorts|vi)(?:/|%2F)|watch/)?([A-Za-z0-9_-]{11})(?:[^\w-].*)?$` (`room.js extractYouTubeId`, verbatim).
+     One exception to the verbatim regex: an `embed/videoseries` link would give the “video id” `videoseries` (11 letters), which is not a video; that result counts as no video id, so the link goes on to step 2 as a playlist (the website queues a broken `videoseries` item there).
   2. Else a playlist id, also case-insensitive: `^(?:https?://)?(?:www\.|m\.|music\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be)/(?:(?:.*?(?:\blist=|list%3D))|embed/videoseries(?:/|\?list=)?)([A-Za-z0-9_-]+)(?:[^\w-].*)?$` (`extractPlaylistId`, verbatim, `/i`). Both run on the trimmed text, as `room.js` does; `\w` means `[A-Za-z0-9_]` (Kotlin/Java and ICU regexes without Unicode character classes).
   3. Neither → field error “Paste a YouTube video or playlist link.”
   - **Video**: already in the queue → field error “This video is already in the queue” (no request). Else `youtube.php?dowhat=video_title` (failure → title “YouTube Video”, decision D18), then `{"type":"queue_video","video_id":"<id>","title":"<title>"}`; the field clears.
-  - **Playlist**: button shows progress and “Loading…”; `youtube.php?dowhat=playlist`; skip videos already in the queue; add at most `500 − queue size` (decision D19); send one `queue_video` per video, in playlist order. System message: “📋 Added <n> video(s) from playlist” + “ (<m> duplicate(s) skipped)” when m > 0 + “ (<k> left out: the queue holds 500 videos)” when k > 0; all duplicates → “📋 All <n> videos from this playlist are already in the queue”; `{"error":...}` → “❌ <error>” (or “❌ No videos found in playlist”); network → “❌ Failed to load playlist”.
+  - **Playlist**: button shows progress and “Loading…”; `youtube.php?dowhat=playlist`; skip videos already in the queue (and a video the playlist lists twice, after its first time: the server would refuse it), counting both as duplicates; add at most `500 − queue size` (decision D19); send one `queue_video` per video, in playlist order. System message: “📋 Added <n> video(s) from playlist” + “ (<m> duplicate(s) skipped)” when m > 0 + “ (<k> left out: the queue holds 500 videos)” when k > 0; all duplicates → “📋 All <n> videos from this playlist are already in the queue”; `{"error":...}` → “❌ <error>” (or “❌ No videos found in playlist”); network → “❌ Failed to load playlist”.
   - Server notices about dropped `queue_video` frames arrive as `error` and show as system messages.
 - Permissions: F14.11.
 
@@ -842,19 +846,19 @@ The bottom bar is hidden on this screen. Both orientations are supported (decisi
 
 ##### F14.10.3 Applying the model to the player
 
-`apply()`: if the player's video differs → `ww.load(videoId, expectedPosition, autoplay = state == PLAYING)`; same video and PLAYING → seek when more than 2 s off, then play if not playing; PAUSED → pause, then seek to `anchorPos` when more than 2 s off; IDLE → `ww.stop()` and the placeholder.
-Every `apply()` opens a 2-second **echo window**: player state changes inside it are treated as caused by the app.
+`apply()`: if the player's video differs (the video the app last asked it to load counts as its video until it reports another) → `ww.load(videoId, expectedPosition, autoplay = state == PLAYING)`; same video and PLAYING → seek when more than 2 s off, then play if not playing; PAUSED → pause, then seek to `anchorPos` when more than 2 s off, except while the player is cued or unstarted (YouTube's `seekTo` would start a cued video; the cue already starts at `anchorPos`); IDLE → `ww.stop()` and the placeholder.
+Every `apply()` opens a 2-second **echo window**: player state changes inside it are treated as caused by the app. After a `ww.load`, the window also stays open until the player first reports playing, paused, cued or ended (at most 15 s), so a video that is slow to start is not taken for the user's own action.
 `apply()` runs on `room_state`, `video_loaded`, `playback_control` (only while synced), `sync_response`, when the player page reports `ready` (after rotation or a WebView restart), and when the screen starts again (F14.13).
 
 ##### F14.10.4 Sync chip and drifting away
 
-- Shown to everyone except the active host. “Synced” (check icon) or “Sync” (sync icon); while reconnecting “Reconnecting…”, after giving up “Disconnected”.
+- Shown to everyone except the active host. “Synced” (check icon) or “Sync” (sync icon); while reconnecting “Reconnecting…”, after giving up “Disconnected”. Every `room_state` (joining, and again after a reconnect) makes it “Synced”, as the website's room page does when it renders.
 - Not the active host, outside the echo window, the player goes PLAYING or PAUSED by the user's own action → not synced: the chip shows “Sync” and `playback_control` messages are no longer applied.
 - Tap the chip → synced again, send `{"type":"request_sync"}`. `sync_response` → apply, system message “Synced with host”. Error “No host connected to sync from” (shown as “⚠️ No host connected to sync from”) or no reply within 5 s → `apply()` from the model.
 
 ##### F14.10.5 Active host duties
 
-- Outside the echo window: player PLAYING → `{"type":"playback_control","action":"resume","time":<player seconds>}`; PAUSED → `{"type":"playback_control","action":"pause","time":<player seconds>}`. Buffering and cued states send nothing. (Seeking shows as buffering then playing, which sends `resume` with the new time, as on the website.)
+- Outside the echo window: player PLAYING → `{"type":"playback_control","action":"resume","time":<player seconds>}`; PAUSED → `{"type":"playback_control","action":"pause","time":<player seconds>}`. Buffering and cued states send nothing. (Seeking shows as buffering then playing, which sends `resume` with the new time, as on the website.) The server sends these to everyone except the active host, so the active host's own model takes the same change (`pause`: PAUSED at that time; `resume`: PLAYING from that time now); a later `apply()` then keeps what the host chose.
 - ENDED (also inside the echo window) → `{"type":"video_ended"}`, once per video.
 - After a video loads with a start position of 1 s or more: when the duration is known and the start is at least `duration − 1`, send `video_ended` once (the website's 2-second check: the video was already over).
 - `sync_request` (to any client the server picks) → when the player has a video and the screen is started: `{"type":"sync_response","requester":"<requester>","time":<player seconds>,"playing":<state == PLAYING>}`; otherwise no reply.
@@ -863,7 +867,7 @@ Every `apply()` opens a 2-second **echo window**: player state changes inside it
 
 - Texts (system messages, from `room.js`): 101 and 150 “⚠️ This video cannot be played here — embed disabled by the video owner.”; 100 “⚠️ Video not found (removed or private).”; 2 “⚠️ Invalid video ID.”; 5 “⚠️ Video cannot be played in this player.”; other codes “⚠️ Video playback error (code <n>).”
 - Active host only: after 1.25 s, codes 100, 101, 150 → “🗑️ Removing from queue and skipping…” and `{"type":"video_unavailable"}`; other codes → “⏭️ Skipping to next video…” and `{"type":"video_ended"}`. Other clients only show the message (the server ignores them anyway).
-- **Guard** (decision D21): after 3 errors in a row on 3 different videos with no PLAYING in between, this phone stops sending error reports and shows “⚠️ Videos can't play on this phone right now, so it no longer skips them for the room.”; the next successful PLAYING clears it. This keeps a phone whose player is broken from emptying a room's queue.
+- **Guard** (decision D21): after 3 errors in a row on 3 different videos with no PLAYING in between, this phone stops sending error reports and shows “⚠️ Videos can't play on this phone right now, so it no longer skips them for the room.”; the next successful PLAYING clears it. This keeps a phone whose player is broken from emptying a room's queue. Exactly: errors on the first two different videos are reported as above; the error on the third different video is not reported (no “Removing…”/“Skipping…” line, no message to the room), and the notice shows once instead; later errors stay unreported until a video plays. More errors on a video already counted do not count again.
 - The YouTube script fails to load (`apierror`) or the page can't load → the player area shows “Couldn't load the YouTube player. Check your connection.” and “Retry” (reloads the page).
 
 #### F14.11 People, roles and moderation
@@ -905,7 +909,7 @@ Updates: `members_update` replaces the online list; `user_role_updated` updates 
 #### F14.13 Connection lifecycle
 
 - **Leaving on purpose** (back, “Back to Rooms”, deleting the room): send `{"type":"leave_room"}` when joined, then close the socket with code 1000.
-- **Reconnect** after an unexpected close or failure while Joining/Joined: attempt `n` = 1…8 after `min(30, 2^(n−1))` seconds (1, 2, 4, 8, 16, 30, 30, 30), each with a fresh token (registered or guest as before) and `join_room`; banner “Disconnected — reconnecting…”. Network coming back skips the rest of the current wait. `room_state` resets the counter. After the 8th failure: Disconnected (“Disconnected. Tap Rejoin to try again.” + “Rejoin”, which starts again at attempt 1). Never reconnect after Ended or when the screen is gone.
+- **Reconnect** after an unexpected close or failure while Joining/Joined: attempt `n` = 1…8 after `min(30, 2^(n−1))` seconds (1, 2, 4, 8, 16, 30, 30, 30), each with a fresh token (registered or guest as before) and `join_room`; banner “Disconnected — reconnecting…”. Network coming back skips the rest of the current wait. `room_state` resets the counter. After the 8th failure: Disconnected (“Disconnected. Tap Rejoin to try again.” + “Rejoin”, which starts again at attempt 1, at once: a tap does not wait). Never reconnect after Ended or when the screen is gone.
 - **Errors during a reconnect attempt** (after `auth`/`join_room` on the new socket, before its `room_state`): the room screen, chat and queue stay as they were. “Could not join the room right now. Please reload the page to try again.”, a second “Invalid or expired auth token”, a failed token request or a network failure close that socket and count as a failed attempt (the next one follows the schedule). “Room not found”, a message containing “banned”, “Guests can only join public rooms” (the owner made the room private) and any other `error` end the room as F14.6 step 5 says. (The website instead shows such errors as chat lines and stays on a socket that never rejoined.)
 - **Background or covered**: the Room screen's own `ON_STOP` (its navigation entry's lifecycle, which also stops when the app goes to the background, a Custom Tab opens, or the sign-in screen is pushed on top), unless it is a configuration change (`activity.isChangingConfigurations`) → pause the player inside an echo window (no `pause` goes to the room), stop polling, `WebView.onPause()`, and start a 30-second grace timer. `ON_START` within the grace → `WebView.onResume()`, polling on, `apply()`, and `request_sync` when not the active host and the room is playing. Grace over → send `leave_room`, close (1000), state Suspended; while stopped, no reconnects. `ON_START` while Suspended → back to Connecting (banner “Rejoining…”). No playback in the background (YouTube terms; decision D15).
 - **ViewModel cleared** (the screen is popped): send `leave_room` and close (1000) at once.
