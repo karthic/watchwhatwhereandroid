@@ -375,10 +375,9 @@ fun RoomsScreen(
         viewModel.openRoom.collect { onOpenRoom(it) }
     }
     LaunchedEffect(result) {
-        if (result != null) {
-            viewModel.showResult(result)
-            onResultShown()
-        }
+        val text = result ?: return@LaunchedEffect
+        viewModel.showResult(text)
+        onResultShown()
     }
     LaunchedEffect(message) {
         val shown = message ?: return@LaunchedEffect

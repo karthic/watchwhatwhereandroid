@@ -101,7 +101,8 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 | **Sign-In Without SDKs** | Google uses Android's Credential Manager. Microsoft, Facebook and Discord sign in on watchwhatwhere.com in a secure browser tab (Auth Tab / Custom Tab), never in an embedded WebView, so the app never sees your password. The site hands the session to the app with a one-time ticket that only works together with a secret verifier the app keeps (the PKCE idea, RFC 7636). |
 | **Session** | The app holds the same session cookie as the website, in app-private, no-backup storage. It is never backed up or copied to another device, and signing out ends it on the server too. |
 | **CSRF Protection** | Every POST to the site carries the site's double-submit CSRF token. |
-| **Watch Rooms** | The room WebSocket (`wss://watchwhatwhere.com/websocket`) is opened without cookies and signed in with a one-time token. The YouTube player runs in a WebView that never gets a site cookie (its cookie store is cleared once), exposes no JavaScript interface to the page, and blocks every navigation away from the player (YouTube's own links open outside). Room chat is plain text; links in it are not clickable. |
+| **Watch Rooms** | The room socket goes only to `wss://watchwhatwhere.com/websocket`. It is opened without cookies and authenticated with a one-time token from the signed-in session (or a guest token). Room chat is plain text; links in it are not clickable. |
+| **Rooms player** | A WebView that loads only the YouTube IFrame player page bundled with the app (`assets/rooms_player.html`). It never gets the site's session (its cookie store is cleared once, before the first player), cannot navigate elsewhere (YouTube's own links open outside the app), and has no JavaScript bridge into the app: the app only runs scripts in it. |
 | **No Logging of Secrets** | HTTP logging exists only in debug builds; release builds strip debug logging with R8. |
 | **R8** | Release builds are minified and shrunk. |
 | **Minimal Permissions** | The app asks for `INTERNET` and `ACCESS_NETWORK_STATE`. The merged manifest also lists `USE_BIOMETRIC` and `USE_FINGERPRINT`: normal permissions (granted at install, no prompt) declared by AndroidX Credential Manager, the library behind Google sign-in. The app's own code never uses biometrics. The profile photo comes from the system photo picker, which needs no storage permission. It also lists `com.watchwhatwhere.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (`com.watchwhatwhere.app.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` in debug builds): androidx.core's own permission (protection level signature, so no other app can hold it), which keeps broadcast receivers registered at runtime private to the app on older Android versions. No prompt either. |
@@ -143,6 +144,7 @@ com.watchwhatwhere.app/
     ├── navigation/       # NavHost, route definitions, the bottom bar and app-wide banners
     ├── screens/          # Full-page screen composables
     │   └── rooms/        # The Rooms tab and a room: player, chat, queue, people, moderation
+    │                     # (the player page itself is assets/rooms_player.html)
     ├── theme/            # Material 3 theming (colors, typography)
     ├── Links.kt          # Website pages the app links to; Custom Tab and external opening
     └── TestTags.kt       # Test tags used by the emulator smoke test
@@ -156,7 +158,8 @@ The app follows **MVVM**: ViewModels expose UI state as flows to Compose. Public
 
 ### Builds from GitHub Actions
 Every push to `main` runs [`.github/workflows/android.yml`](.github/workflows/android.yml), which builds, runs the unit
-tests, lint, a 16 KB page-size check and an emulator smoke test against the live site, and produces:
+tests, lint, a 16 KB page-size check and an emulator smoke test against the live site (it opens the Rooms tab but never a
+room: that would put a guest into a live room), and produces:
 
 - **Debug APK** (`watchwhatwhere-<version>-debug.apk`): installs next to the Play Store app as *WatchWhatWhere Debug*.
   The newest one is always on the [`debug-latest`](https://github.com/karthic/watchwhatwhereandroid/releases/tag/debug-latest)
