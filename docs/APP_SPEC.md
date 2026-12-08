@@ -581,14 +581,14 @@ Parsers for the four replies (success, each error shape, `[]`/missing fields), t
 
 #### F12.2 Edit profile screen (route `edit_profile`)
 
-Top app bar “Edit profile”, back arrow; action “Save” (text button; enabled when something changed and the name is not blank; progress indicator in its place while saving). Back with unsaved changes → dialog “Discard changes?”, “Discard” / “Keep editing”.
+Top app bar “Edit profile” (a heading), back arrow; action “Save” (text button; enabled when something changed, the name is not blank, no photo is being prepared and the phone is online (§1.4); progress indicator in its place while saving, accessibility “Saving”). The fields can't be changed while a Save runs. Back (the arrow and the system Back) with unsaved changes → dialog “Discard changes?”, “Discard” / “Keep editing”.
 
 Content (max width `Dimens.MaxContentWidth`):
-1. Photo: avatar 96 dp (the newly picked photo, else `custom_picture`, else `provider_picture`, else the initial); button “Change photo” (photo picker, images only); text “Your photo is shown with your reviews and lists.”; errors appear under it.
-2. “Display name”: single-line field, at most 100 characters (counter from 80), placeholder “Enter your display name”; on Save with a blank name the field shows “Name cannot be empty.”
-3. “Email”: read-only field with the account email; supporting text “Signed in with <Provider>” (capitalised) when `provider` is known. An address ending in `@apple.user` (the placeholder `getuser.php` stores for a Sign in with Apple account that shared no email) is not shown; the field is left out and only the supporting text remains.
+1. Photo: avatar 96 dp (the newly picked photo, else `custom_picture`, else `provider_picture`, else the initial); button “Change photo” (photo picker, images only; a progress indicator over the avatar while the photo is prepared, F12.3); text “Your photo is shown with your reviews and lists.”; errors appear under it (F12.3's error, a polite live region). The new photo is sent with the next Save.
+2. “Display name”: single-line field, at most 100 characters as the site counts them (code points; line breaks and tabs become spaces), counter “<n>/100” from 80 (accessibility “<n> of 100 characters”), placeholder “Enter your display name”; while the name is blank the field shows the error “Name cannot be empty.” and Save is disabled. The keyboard's Done action only closes the keyboard.
+3. “Email”: read-only field with the account email; supporting text “Signed in with <Provider>” (capitalised) when `provider` is known (the profile's `provider`, else the session's `myinfo.provider`). An address ending in `@apple.user`, `@ms.user` or `@discord.user` (the placeholders `getuser.php` stores for a Sign in with Apple, Microsoft or Discord account that shared no email; compared without case) is not shown; the field is left out and only the supporting text remains.
 4. Heading “List privacy”; text “Control who can see your lists. Public lists are visible to anyone with the link.”; switch rows “Watch List” and “Seen List”, each with the state text “Public” or “Private” (switch on = public); accessibility “Watch List, public” / “Watch List, private”.
-5. Heading “Email preferences”; switch row “🍿 Keep me in the loop! Latest picks, new features, and exclusive offers” with the state text “Subscribed” / “Not subscribed”.
+5. Heading “Email preferences”; switch row “🍿 Keep me in the loop! Latest picks, new features, and exclusive offers” with the state text “Subscribed” / “Not subscribed”; accessibility without the emoji (“Keep me in the loop! Latest picks, new features, and exclusive offers, subscribed”). Each switch row is one accessibility item and the whole row toggles it (at least 48 dp high).
 6. Link row “See your public profile” → `user/<hash>` (when the hash is known).
 
 Behaviour:
@@ -596,6 +596,8 @@ Behaviour:
 - Save sends one `updateprofile` with every field (and `profileimage` when a photo was picked). Success → Snackbar “Saved.”, the form takes the reply's values, and the session is checked again (`checkSession`) so the Account header shows the new name and photo (photo URLs carry `?v=<mtime>`, so no stale cache).
 - Refusal → Snackbar with the server's errors joined by “, ”; the form keeps the user's edits (and the picked photo) so the user can fix and save again. Network failure → the network message; edits kept.
 - Form fields survive rotation and process death (`SavedStateHandle`); a picked photo survives rotation but not process death (decision D8).
+- The screen belongs to the account that opened it: when that account signs out (or its session ends) or another account signs in, its data and draft are dropped and the screen closes. While the first session check is out (a restore after process death) it shows a progress indicator. Offline when it opens → the network error with Try Again, retried by itself when the connection comes back.
+- Coming back to your own public profile (F11.4) after a Save that changed the name, photo or list privacy reloads it in place.
 
 #### F12.3 Photo processing (both apps the same; unit-tested with a fake encoder)
 
