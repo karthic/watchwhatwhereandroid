@@ -352,6 +352,20 @@ class ListsViewModel @Inject constructor(
 
     private var userListsJob: Job? = null
     private var listItemsJob: Job? = null
+    /** [listItemsJob] keeps a failure quiet ([loadListItems]). */
+    private var listItemsQuiet = false
+
+    /**
+     * Per list id: changes to its titles sent to the site and not answered yet (a removal, its
+     * Undo, a new order). Until they are, a reload of that list waits ([heldReload]): the site's
+     * reply could be from before them and bring a removed title back.
+     */
+    private val titleChangesOut = mutableMapOf<String, Int>()
+
+    /** The open list's reload that waits for [titleChangesOut] (run by [changeTitles]). */
+    private var heldReload: HeldReload? = null
+
+    private data class HeldReload(val listId: String, val quiet: Boolean)
 
     private val _account = MutableStateFlow(0)
     /**
@@ -559,6 +573,7 @@ class ListsViewModel @Inject constructor(
 
     fun closeList() {
         listItemsJob?.cancel()
+        heldReload = null
         _selectedList.value = null
         savedStateHandle.remove<String>(KEY_LIST)
         _selectedListItems.value = PageState()
@@ -569,13 +584,20 @@ class ListsViewModel @Inject constructor(
     /**
      * Load the open list's titles; [refresh] keeps the ones shown meanwhile. A refresh that fails
      * keeps them and says so, unless [quiet]: then a message about why it reloads is showing,
-     * and a failed reload must not replace it (it also keeps a list that was left empty).
+     * and a failed reload must not replace it (it also keeps a list that was left empty). While
+     * a change to the list's titles is on its way to the site, the request waits for its answer
+     * ([changeTitles]); the progress shows meanwhile.
      */
     fun loadListItems(listId: String, refresh: Boolean = false, quiet: Boolean = false) {
         listItemsJob?.cancel()
         val current = _selectedListItems.value
         _selectedListItems.value = if (refresh && current.loaded) current.copy(isRefreshing = true, error = null)
             else PageState(isLoading = true)
+        if ((titleChangesOut[listId] ?: 0) > 0) {
+            holdReload(listId, quiet)
+            return
+        }
+        listItemsQuiet = quiet
         listItemsJob = viewModelScope.launch {
             profileRepository.getListItems(listId).fold(
                 onSuccess = { list ->
@@ -606,7 +628,7 @@ class ListsViewModel @Inject constructor(
         if (shown.items.none { it.id == item.id }) return
         val orderBefore = listOrder.ifEmpty { shown.items.map { it.id } }
         takeOut(list.id, item)
-        viewModelScope.launch {
+        changeTitles(list.id) {
             profileRepository.removeFromList(list.id, item.id.toString())
                 .onSuccess {
                     ownChangeApplied(ProfileChange.LISTS)
@@ -632,7 +654,7 @@ class ListsViewModel @Inject constructor(
      */
     private fun undoRemove(list: UserList, item: UserListItem, orderBefore: List<Long>) {
         putBack(list.id, item, orderBefore)
-        viewModelScope.launch {
+        changeTitles(list.id) {
             val addError = profileRepository.addToList(list.id, item.id.toString()).exceptionOrNull()
             if (addError != null) takeOut(list.id, item)
             val error = addError ?: run {
@@ -648,6 +670,43 @@ class ListsViewModel @Inject constructor(
                 if (_selectedList.value?.id == list.id) loadListItems(list.id, refresh = true, quiet = true)
             }
         }
+    }
+
+    /**
+     * Send a change to [listId]'s titles ([send]) that the phone shows already. A reload of that
+     * list on its way would answer with the titles from before the change, so it is dropped and
+     * asked again once the site has answered every change; one asked for meanwhile waits as well
+     * ([loadListItems]). So a removed title can't come back from a reply built before its removal
+     * (nor an Undo or a new order be undone by one).
+     */
+    private fun changeTitles(listId: String, send: suspend () -> Unit) {
+        if (listItemsJob?.isActive == true && _selectedList.value?.id == listId) {
+            listItemsJob?.cancel()
+            holdReload(listId, listItemsQuiet)
+        }
+        titleChangesOut[listId] = (titleChangesOut[listId] ?: 0) + 1
+        viewModelScope.launch {
+            try {
+                send()
+            } finally {
+                val left = (titleChangesOut[listId] ?: 1) - 1
+                if (left > 0) {
+                    titleChangesOut[listId] = left
+                } else {
+                    titleChangesOut.remove(listId)
+                    heldReload?.takeIf { it.listId == listId }?.let { held ->
+                        heldReload = null
+                        if (_selectedList.value?.id == listId) loadListItems(listId, refresh = true, quiet = held.quiet)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Reload [listId] once its changes are answered; quiet if any reload waiting for them is. */
+    private fun holdReload(listId: String, quiet: Boolean) {
+        val waiting = heldReload?.takeIf { it.listId == listId }
+        heldReload = HeldReload(listId, quiet = quiet || waiting?.quiet == true)
     }
 
     /** Take [item] out of the open list on the phone (if that is still [listId]). */
@@ -862,7 +921,7 @@ class ListsViewModel @Inject constructor(
         }
         val order = ListOrder.reorderToSend(ordered, listOrder.ifEmpty { shown })
         _reorder.value = state.copy(ids = ordered, saving = true)
-        viewModelScope.launch {
+        changeTitles(list.id) {
             profileRepository.reorderList(list.id, order)
                 .onSuccess {
                     ownChangeApplied(ProfileChange.LISTS)

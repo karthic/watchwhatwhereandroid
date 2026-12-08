@@ -67,6 +67,8 @@ class ListsReorderRestoreTest {
             if (method.name != "postAction") throw UnsupportedOperationException(method.name)
             @Suppress("UNCHECKED_CAST")
             val dowhat = (args!![0] as Map<String, String>)["dowhat"].orEmpty()
+            // The share-list lookup at start (it may come from another thread): not counted.
+            if (dowhat == "getprofile") return@InvocationHandler """{"success":true}""".toResponseBody()
             sent += dowhat
             when {
                 dowhat in offline -> NoConnectionBody()
