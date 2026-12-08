@@ -40,9 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -132,6 +130,12 @@ class WelcomeViewModel @Inject constructor(
 
     private var photoJob: Job? = null
     private var saveJob: Job? = null
+    /**
+     * The account a running “Get started” save is for. The save goes on when the sheet is closed
+     * while it runs (Skip for now, a swipe down or Back); only that account's sign-out, or
+     * another account's sign-in, drops it.
+     */
+    private var savingFor: String? = null
 
     init {
         viewModelScope.launch {
@@ -140,6 +144,9 @@ class WelcomeViewModel @Inject constructor(
                     val user = (auth as? AuthState.Authenticated)?.user
                     val account = user?.let(::accountKey)
                     val shown = _state.value.account
+                    // A save under way is dropped when its account signs out or another one signs
+                    // in (not while the state isn't known yet).
+                    if (savingFor != null && auth !is AuthState.Unknown && account != savingFor) dropSave()
                     when {
                         // A welcome for the account that is signed in: show it (once).
                         user != null && pending != null && account == pending && shown != pending -> {
@@ -186,46 +193,74 @@ class WelcomeViewModel @Inject constructor(
     /**
      * “Get started”: one updateprofile with the name, the email choice and the photo, then the
      * step closes whatever the result. Saved: the session is checked again (the Account header
-     * shows the new name and photo). Not saved: where to change it later.
+     * shows the new name and photo). Not saved: where to change it later (an app-wide Snackbar).
+     * Both also follow when the sheet was closed while the request ran, as long as the account
+     * that sent it is still signed in.
      */
     fun getStarted() {
         val state = _state.value
         val account = state.account ?: return
         if (!state.canSave(isOnline.value)) return
         _state.update { it.copy(saving = true) }
+        savingFor = account
         saveJob = viewModelScope.launch {
             val result = profileRepository.saveWelcome(state.name, state.emailOptIn, state.photo?.base64)
-            if (_state.value.account != account) return@launch
+            savingFor = null
+            saveJob = null
+            // Its account signed out, or another one signed in, as the reply came: nothing follows
+            // (the sign-out closes the sheet).
+            if (signedInAccount() != account) return@launch
             authRepository.welcomeDone(account)
-            photoJob?.cancel()
-            _state.value = WelcomeUiState()
+            // Still open (not closed while it saved): it closes now.
+            if (_state.value.account == account) {
+                photoJob?.cancel()
+                _state.value = WelcomeUiState()
+            }
             if (result.isSuccess) {
                 authRepository.recheckSession()
             } else {
-                _messages.trySend("Couldn't save your profile. You can change it any time in Account > Edit profile.")
+                _messages.trySend(SAVE_FAILED)
             }
         }
     }
 
-    /** “Skip for now”, a swipe down or Back: closed without a request; it doesn't come back. */
+    /**
+     * “Skip for now”, a swipe down or Back: closed without a request; it doesn't come back. Also
+     * while “Get started” saves, as on the website: that request goes on (see [getStarted]).
+     */
     fun skip() {
-        val state = _state.value
-        val account = state.account ?: return
-        if (state.saving) return
+        val account = _state.value.account ?: return
         authRepository.welcomeDone(account)
-        close()
+        photoJob?.cancel()
+        _state.value = WelcomeUiState()
     }
 
+    /** Its account signed out or another one signed in: the step and its save are dropped. */
     private fun close() {
         photoJob?.cancel()
-        saveJob?.cancel()
+        dropSave()
         _state.value = WelcomeUiState()
+    }
+
+    private fun dropSave() {
+        saveJob?.cancel()
+        saveJob = null
+        savingFor = null
+    }
+
+    private fun signedInAccount(): String? =
+        (authRepository.authState.value as? AuthState.Authenticated)?.user?.let(::accountKey)
+
+    companion object {
+        /** The app-wide Snackbar after a “Get started” that wasn't saved (spec F12.5). */
+        const val SAVE_FAILED = "Couldn't save your profile. You can change it any time in Account > Edit profile."
     }
 }
 
 /**
  * The welcome step (spec F12.5) as a bottom sheet: a photo, the display name and the email
- * choice, “Get started” and “Skip for now”. While it saves it can't be closed.
+ * choice, “Get started” and “Skip for now”. “Skip for now”, a swipe down and Back close it at
+ * any time, also while it saves (the save then goes on without it).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -239,12 +274,10 @@ fun WelcomeSheet(
     onSkip: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
-    val saving by rememberUpdatedState(state.saving)
+    // A swipe down, a tap outside or Back skip it (onDismissRequest), also while it saves.
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-        // A swipe down or a tap outside skips it, but not while it saves.
-        confirmValueChange = { it != SheetValue.Hidden || !saving }
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
     )
     // The system photo picker: images only, no storage permission.
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -252,7 +285,7 @@ fun WelcomeSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { if (!state.saving) onSkip() },
+        onDismissRequest = onSkip,
         sheetState = sheetState
     ) {
         Column(
@@ -385,9 +418,9 @@ fun WelcomeSheet(
                     Text(if (state.saving) "Saving…" else "Get started")
                 }
                 Spacer(Modifier.height(4.dp))
+                // Always works, also while Get started saves (spec F12.5).
                 TextButton(
                     onClick = onSkip,
-                    enabled = !state.saving,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
