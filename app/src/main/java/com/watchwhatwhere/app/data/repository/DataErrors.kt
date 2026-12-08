@@ -24,6 +24,12 @@ class NotSignedInException : Exception("You're signed out. Please sign in again.
  */
 class ActionUnavailableException : Exception("The site couldn't do that right now. Please try again later.")
 
+/**
+ * A public page (a list page, someone's watch or seen list) got an empty reply: the site doesn't
+ * run that function right now. Not a sign-out: those pages need no account (spec §1.3).
+ */
+class ContentUnavailableException : Exception("The site couldn't load this right now. Please try again later.")
+
 /** The site answered with something the app can't read (not the JSON it expects). */
 class UnexpectedResponseException(message: String) : Exception(message)
 
@@ -35,6 +41,7 @@ fun Throwable.userMessage(): String = when (this) {
     is ServerMessageException -> message ?: "The site refused that."
     is NotSignedInException -> message ?: "Please sign in again."
     is ActionUnavailableException -> message ?: "The site couldn't do that right now. Please try again later."
+    is ContentUnavailableException -> message ?: "The site couldn't load this right now. Please try again later."
     is SocketTimeoutException -> "The site took too long to answer. Please try again."
     is IOException -> "No connection. Check your network and try again."
     is HttpException -> when (code()) {

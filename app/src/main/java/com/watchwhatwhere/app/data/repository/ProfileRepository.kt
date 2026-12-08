@@ -236,6 +236,21 @@ class ProfileRepository @Inject constructor(
     }
 
     /**
+     * Change who can see the list [listId]: [ListPrivacy.PRIVATE], [ListPrivacy.LINK] or
+     * [ListPrivacy.PUBLIC]. Only those three are sent (the site would store anything else as
+     * public).
+     */
+    suspend fun updatePrivacy(listId: String, privacy: String): Result<Unit> = changing(ProfileChange.LISTS) {
+        require(privacy in ListPrivacy.VALUES) { "Unknown privacy." }
+        action("func" to "userlist", "do" to "put", "dowhat" to "updateprivacy", "listid" to listId, "privacy" to privacy)
+    }
+
+    /** Remove every title from the list [listId] (the list itself stays). */
+    suspend fun clearList(listId: String): Result<Unit> = changing(ProfileChange.LISTS) {
+        action("func" to "userlist", "do" to "del", "dowhat" to "emptylist", "listid" to listId)
+    }
+
+    /**
      * Copy titles into the list [listId] from [source]: [ListCopy.WATCHLIST], [ListCopy.SEEN] or
      * another list's hash ([ListCopy.parseLink]; never a whole link, see there). Returns how many
      * titles were added (the ones the list already had don't count). Fails with the site's text:

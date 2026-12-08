@@ -326,4 +326,64 @@ class ProfileRepositoryTest {
         assertTrue(list.items.isEmpty())
         assertTrue(list.order.isEmpty())
     }
+
+    // ── custom lists: privacy and empty (spec F10.4, F10.5) ──────────────
+
+    @Test
+    fun privacySendsUpdateprivacyWithOneOfTheThreeValues() = runTest {
+        val repo = repository()
+        for (privacy in listOf("private", "link", "public")) {
+            assertTrue(repo.updatePrivacy("5", privacy).isSuccess)
+        }
+        assertEquals(
+            listOf("private", "link", "public").map {
+                mapOf("func" to "userlist", "do" to "put", "dowhat" to "updateprivacy", "listid" to "5", "privacy" to it)
+            },
+            sent
+        )
+        assertEquals(ProfileChanges(lists = 3), repo.changes.value)
+    }
+
+    @Test
+    fun anUnknownPrivacyIsNeverSent() = runTest {
+        // The site would store anything else as public.
+        val repo = repository()
+        assertTrue(repo.updatePrivacy("5", "friends").isFailure)
+        assertTrue(repo.updatePrivacy("5", "").isFailure)
+        assertTrue(sent.isEmpty())
+        assertEquals(ProfileChanges(), repo.changes.value)
+    }
+
+    @Test
+    fun emptySendsEmptylist() = runTest {
+        val repo = repository()
+        assertTrue(repo.clearList("5").isSuccess)
+        assertEquals(
+            mapOf("func" to "userlist", "do" to "del", "dowhat" to "emptylist", "listid" to "5"),
+            sent.single()
+        )
+        assertEquals(ProfileChanges(lists = 1), repo.changes.value)
+    }
+
+    @Test
+    fun aReorderSendsTheShownOrderThenTheHiddenTitles() = runTest {
+        val repo = repository()
+        val order = ListOrder.reorderToSend(listOf(30L, 12L), fullOrder = listOf(12L, 7L, 30L))
+        assertTrue(repo.reorderList("5", order).isSuccess)
+        assertEquals(
+            mapOf("func" to "userlist", "do" to "put", "dowhat" to "reorderlist", "listid" to "5", "order" to "[30,12,7]"),
+            sent.single()
+        )
+    }
+
+    @Test
+    fun anEmptyPrivacyOrEmptyReplyIsConfirmedWithASessionCheck() = runTest {
+        reply = { "" }
+        val repo = repository()
+        assertTrue(repo.updatePrivacy("5", "public").exceptionOrNull() is NotSignedInException)
+        sessionAnswer = { ActionUnavailableException() }
+        assertTrue(repo.clearList("5").exceptionOrNull() is ActionUnavailableException)
+        assertEquals(2, sessionChecks)
+        assertEquals(ProfileChanges(), repo.changes.value)
+    }
 }

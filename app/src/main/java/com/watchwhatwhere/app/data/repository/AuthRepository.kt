@@ -9,6 +9,7 @@ import com.watchwhatwhere.app.BuildConfig
 import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
 import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.LoginCheckResponse
+import com.watchwhatwhere.app.data.model.MyInfo
 import com.watchwhatwhere.app.data.model.ProviderPref
 import com.watchwhatwhere.app.data.model.SignInResult
 import com.watchwhatwhere.app.data.model.UserInfo
@@ -31,6 +32,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -368,28 +371,7 @@ class AuthRepository @Inject constructor(
             null
         }
 
-    private fun parseUser(body: String): UserInfo? {
-        val info = decodeLogin(body)?.myinfo ?: return null
-        val name = listOf(info.name, info.nama, info.loginname, info.email).firstOrNull { !it.isNullOrBlank() }
-            ?: return null
-        return UserInfo(
-            name = name,
-            id = info.id?.takeIf { it.isNotBlank() },
-            email = info.email?.takeUnless { it.endsWith("@ms.user") || it.endsWith("@discord.user") },
-            picture = absoluteUrl(info.picture),
-            provider = info.provider,
-            providerPrefs = (info.providerprefs as? JsonObject)?.entries?.mapNotNull { (source, status) ->
-                (status as? JsonPrimitive)?.content?.let { ProviderPref(source, it) }
-            } ?: emptyList()
-        )
-    }
-
-    private fun absoluteUrl(url: String?): String? = when {
-        url.isNullOrBlank() -> null
-        url.startsWith("https://") -> url
-        url.startsWith("/") -> SITE_BASE_URL.trimEnd('/') + url
-        else -> null
-    }
+    private fun parseUser(body: String): UserInfo? = decodeLogin(body)?.myinfo?.let(::userInfoOf)
 
     private fun saveLastUser(user: UserInfo) {
         prefs.edit().putString(KEY_USER, json.encodeToString(UserInfo.serializer(), user)).apply()
@@ -420,6 +402,40 @@ class AuthRepository @Inject constructor(
 }
 
 private const val GOOGLE_NOT_VERIFIED = "Google sign-in couldn't be verified. Please try again."
+
+/**
+ * The signed-in user from a session check's myinfo, or null when it names nobody. The site's
+ * placeholder emails (Microsoft, Discord) are left out; a site-relative photo is made absolute;
+ * the watch and seen lists are private only when the site says "0" (spec F11.6).
+ */
+internal fun userInfoOf(info: MyInfo): UserInfo? {
+    val name = listOf(info.name, info.nama, info.loginname, info.email).firstOrNull { !it.isNullOrBlank() }
+        ?: return null
+    return UserInfo(
+        name = name,
+        id = info.id?.takeIf { it.isNotBlank() },
+        email = info.email?.takeUnless { it.endsWith("@ms.user") || it.endsWith("@discord.user") },
+        picture = absoluteUrl(info.picture),
+        provider = info.provider,
+        providerPrefs = (info.providerprefs as? JsonObject)?.entries?.mapNotNull { (source, status) ->
+            (status as? JsonPrimitive)?.content?.let { ProviderPref(source, it) }
+        } ?: emptyList(),
+        hash = info.hash?.trim()?.takeIf { ListLinks.isHash(it) },
+        watchPrivate = isPrivateSetting(info.watchprivacy),
+        seenPrivate = isPrivateSetting(info.seenprivacy)
+    )
+}
+
+/** A users_data privacy value: private only when it is "0" (as viewuserlist reads it). */
+private fun isPrivateSetting(value: JsonElement?): Boolean =
+    (value as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content?.trim() == "0"
+
+private fun absoluteUrl(url: String?): String? = when {
+    url.isNullOrBlank() -> null
+    url.startsWith("https://") -> url
+    url.startsWith("/") -> SITE_BASE_URL.trimEnd('/') + url
+    else -> null
+}
 
 /**
  * A session check's "nobody is signed in" answer is about the session cookie that request

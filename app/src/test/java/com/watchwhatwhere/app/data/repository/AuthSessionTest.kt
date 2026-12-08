@@ -1,12 +1,15 @@
 package com.watchwhatwhere.app.data.repository
 
 import com.watchwhatwhere.app.data.model.AuthState
+import com.watchwhatwhere.app.data.model.MyInfo
 import com.watchwhatwhere.app.data.model.ProviderPref
 import com.watchwhatwhere.app.data.model.UserInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Test
 
 /** The session rules in AuthRepository.kt: what a session check may clear, and who is who. */
@@ -65,5 +68,48 @@ class AuthSessionTest {
         // An id never matches an email or a name that happens to look the same.
         assertNotEquals(accountKey(carol), accountKey(UserInfo(name = "42")))
         assertNotEquals(accountKey(carol), accountKey(UserInfo(name = "x", email = "42")))
+    }
+
+    // ── the user's hash and list privacy (spec F11.6) ───────────────────
+
+    @Test
+    fun theUsersHashAndListPrivacyComeFromMyinfo() {
+        val user = userInfoOf(
+            MyInfo(
+                id = "42", name = "Ann", email = "ann@example.com", hash = "5ade1931cf",
+                watchprivacy = JsonPrimitive("0"), seenprivacy = JsonPrimitive("1")
+            )
+        )!!
+        assertEquals("5ade1931cf", user.hash)
+        assertTrue(user.watchPrivate)
+        assertFalse(user.seenPrivate)
+    }
+
+    @Test
+    fun listsArePublicUnlessTheSiteSaysZero() {
+        // Absent, empty or anything but "0": public (the site's viewuserlist rule).
+        val plain = userInfoOf(MyInfo(name = "Ann"))!!
+        assertFalse(plain.watchPrivate)
+        assertFalse(plain.seenPrivate)
+        assertEquals(null, plain.hash)
+        val odd = userInfoOf(MyInfo(name = "Ann", watchprivacy = JsonPrimitive(""), seenprivacy = JsonNull))!!
+        assertFalse(odd.watchPrivate)
+        assertFalse(odd.seenPrivate)
+        // A number 0 is "0" too.
+        assertTrue(userInfoOf(MyInfo(name = "Ann", seenprivacy = JsonPrimitive(0)))!!.seenPrivate)
+    }
+
+    @Test
+    fun aHashThatIsntOneIsDropped() {
+        assertEquals(null, userInfoOf(MyInfo(name = "Ann", hash = "../x"))!!.hash)
+        assertEquals(null, userInfoOf(MyInfo(name = "Ann", hash = ""))!!.hash)
+        // Nobody named: no user.
+        assertEquals(null, userInfoOf(MyInfo(hash = "5ade1931cf")))
+    }
+
+    @Test
+    fun theHashAndPrivacyDontChangeWhoTheAccountIs() {
+        val carol = UserInfo(name = "Carol", id = "42")
+        assertEquals(accountKey(carol), accountKey(carol.copy(hash = "5ade1931cf", watchPrivate = true)))
     }
 }

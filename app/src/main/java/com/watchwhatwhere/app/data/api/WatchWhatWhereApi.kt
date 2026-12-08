@@ -148,14 +148,40 @@ interface WatchWhatWhereApi {
     // ─────────────────────────────────────────────
 
     /**
-     * Generic POST action for profile, tag, review, report, userlist, viewlist, provpref endpoints.
-     * All share the same getdata.php endpoint but with different func/do/dowhat params.
-     * Read the reply with SiteJson.actionReply (refusals are HTTP 200 {"success":false,...}).
+     * Generic POST action for profile, tag, review, report, userlist and provpref (read the reply
+     * with SiteJson.actionReply: refusals are HTTP 200 {"success":false,...}), and for the public
+     * viewlist and viewuserlist (read with PublicListsJson). All share the same getdata.php
+     * endpoint with different func/do/dowhat params.
      */
     @FormUrlEncoded
     @POST("inputs/getdata.php")
     suspend fun postAction(
         @FieldMap fields: Map<String, String>
+    ): ResponseBody
+
+    // ─────────────────────────────────────────────
+    // Other people's lists (no sign-in needed; read with PublicListsJson)
+    // ─────────────────────────────────────────────
+
+    /**
+     * Community Lists: page [page] (from 1, 30 lists a page) of the public lists with at least
+     * one title, most recently changed first. The site doesn't check CSRF here; the header goes
+     * with every POST anyway (CsrfInterceptor).
+     */
+    @FormUrlEncoded
+    @POST("inputs/getpubliclists.php")
+    suspend fun getPublicLists(
+        @Field("page") page: Int
+    ): ResponseBody
+
+    /**
+     * A member's public profile by their user [hash]: name, photo, public lists, and whether
+     * their watch and seen lists are public. No CSRF check on the site either.
+     */
+    @FormUrlEncoded
+    @POST("inputs/getpublicprofile.php")
+    suspend fun getPublicProfile(
+        @Field("hash") hash: String
     ): ResponseBody
 
     // ─────────────────────────────────────────────
