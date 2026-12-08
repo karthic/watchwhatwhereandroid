@@ -185,6 +185,14 @@ object UnmatchedTitles {
         if (item.provider.isNotBlank()) append(" on ").append(item.provider)
     }
 
+    /**
+     * The details sheet's year and cost badge for TalkBack: “<year>, <Cost words>” (“2025, Free”;
+     * just the cost without a year). The badge itself is silent, and nothing else in the sheet
+     * says the cost.
+     */
+    fun yearAndCost(item: UnmatchedTitle): String =
+        listOfNotNull(item.year, ViewCosts.capitalisedWords(item.viewcost)).joinToString(", ")
+
     /** “Cast: <a>, <b>, …”, or null without names. */
     fun castLine(item: UnmatchedTitle): String? =
         item.actors.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "Cast: ")

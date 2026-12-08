@@ -94,10 +94,10 @@ object AboutLinks {
 
 /**
  * About & Legal: the app version, TMDB's attribution (its logo and required notice), the YouTube
- * terms for Watch Rooms, the trademark notice and the site's legal and support pages. Reachable
- * signed in (Account) and signed out (the sign-in screen). Every link opens in a browser tab.
- * [onRequestDeletion] opens the site's Request Deletion page (signed in on the site when the
- * app is).
+ * terms for Watch Rooms (only while it is switched on, [Features.watchRooms]), the trademark
+ * notice and the site's legal and support pages. Reachable signed in (Account) and signed out
+ * (the sign-in screen). Every link opens in a browser tab. [onRequestDeletion] opens the site's
+ * Request Deletion page (signed in on the site when the app is).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -569,7 +569,12 @@ class ListsViewModel @Inject constructor(
         setReorder(null)
     }
 
-    fun loadListItems(listId: String, refresh: Boolean = false) {
+    /**
+     * Load the open list's titles; [refresh] keeps the ones shown meanwhile. A refresh that fails
+     * keeps them and says so, unless [quiet]: then a message about why it reloads is showing,
+     * and a failed reload must not replace it (it also keeps a list that was left empty).
+     */
+    fun loadListItems(listId: String, refresh: Boolean = false, quiet: Boolean = false) {
         listItemsJob?.cancel()
         val current = _selectedListItems.value
         _selectedListItems.value = if (refresh && current.loaded) current.copy(isRefreshing = true, error = null)
@@ -582,9 +587,9 @@ class ListsViewModel @Inject constructor(
                 },
                 onFailure = { e ->
                     val shown = _selectedListItems.value
-                    if (shown.items.isNotEmpty()) {
+                    if (shown.items.isNotEmpty() || (quiet && shown.loaded)) {
                         _selectedListItems.value = shown.copy(isRefreshing = false)
-                        say("Couldn't refresh this list. ${e.userMessage()}")
+                        if (!quiet) say("Couldn't refresh this list. ${e.userMessage()}")
                     } else {
                         // A failure is an error with Retry, never "This list is empty".
                         _selectedListItems.value = PageState(error = e)
@@ -603,8 +608,7 @@ class ListsViewModel @Inject constructor(
         val shown = _selectedListItems.value
         if (shown.items.none { it.id == item.id }) return
         val orderBefore = listOrder.ifEmpty { shown.items.map { it.id } }
-        _selectedListItems.value = shown.copy(items = shown.items.filterNot { it.id == item.id })
-        listOrder = listOrder - item.id
+        takeOut(list.id, item)
         viewModelScope.launch {
             profileRepository.removeFromList(list.id, item.id.toString())
                 .onSuccess {
@@ -624,12 +628,17 @@ class ListsViewModel @Inject constructor(
 
     /**
      * Undo of a removal: the title is back in its place at once; the site gets additem and then
-     * the order from before the removal. A failure says so and reloads the list.
+     * the order from before the removal. A failure says “Couldn't put it back. <message>” and
+     * reloads the list quietly, so a reload that fails too (offline) doesn't replace that
+     * message. Without additem the title isn't in the list, so it leaves the grid again; after
+     * additem it stays (only its place may differ until the reload).
      */
     private fun undoRemove(list: UserList, item: UserListItem, orderBefore: List<Long>) {
         putBack(list.id, item, orderBefore)
         viewModelScope.launch {
-            val error = profileRepository.addToList(list.id, item.id.toString()).exceptionOrNull() ?: run {
+            val addError = profileRepository.addToList(list.id, item.id.toString()).exceptionOrNull()
+            if (addError != null) takeOut(list.id, item)
+            val error = addError ?: run {
                 ownChangeApplied(ProfileChange.LISTS)
                 val order = ListOrder.undoOrder(orderBefore)
                 if (order.isEmpty()) null
@@ -639,9 +648,17 @@ class ListsViewModel @Inject constructor(
             }
             if (error != null) {
                 say("Couldn't put it back. ${error.userMessage()}")
-                if (_selectedList.value?.id == list.id) loadListItems(list.id, refresh = true)
+                if (_selectedList.value?.id == list.id) loadListItems(list.id, refresh = true, quiet = true)
             }
         }
+    }
+
+    /** Take [item] out of the open list on the phone (if that is still [listId]). */
+    private fun takeOut(listId: String, item: UserListItem) {
+        if (_selectedList.value?.id != listId) return
+        val shown = _selectedListItems.value
+        _selectedListItems.value = shown.copy(items = shown.items.filterNot { it.id == item.id })
+        listOrder = listOrder - item.id
     }
 
     /** Show [item] again in the open list (if it is still [listId]) where [orderBefore] had it. */

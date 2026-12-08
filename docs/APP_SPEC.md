@@ -189,7 +189,7 @@ Shares use the system share sheet (Android `Intent.ACTION_SEND` with `EXTRA_TEXT
 ### 1.11 Tests and CI (Android)
 
 - Unit tests (app/src/test) for every parser, builder and decision this spec defines; the list is Appendix D. Existing tests stay green.
-- Instrumented smoke test (`SmokeTest`, runs against the live site): keep all six tests green (the Rooms check is skipped while Rooms is hidden). It may open the Rooms tab and wait for the list or its empty/error state; it must **not** open a room, request a guest token or open a WebSocket (that would put a guest into a live room). It must not sign in or change data.
+- Instrumented smoke test (`SmokeTest`, runs against the live site): keep all six tests green (the Rooms check is skipped while Rooms is hidden; the Sign in check then also makes sure the bottom bar has no Rooms tab). It may open the Rooms tab and wait for the list or its empty/error state; it must **not** open a room, request a guest token or open a WebSocket (that would put a guest into a live room). It must not sign in or change data.
 - Keep the 16 KB page-size check, the signing checks and lint clean; no new compiler warnings.
 
 ### 1.12 Libraries
@@ -958,7 +958,7 @@ Android, in the same round:
 - `README.md` **Security & Privacy** table, new rows:
   - “Watch Rooms”: the socket goes only to `wss://watchwhatwhere.com/websocket`, opened without cookies and authenticated with a one-time token from the signed-in session (or a guest token).
   - “Rooms player”: a WebView that loads only the YouTube IFrame player page bundled with the app; it never gets the site's session, cannot navigate elsewhere, and has no JavaScript bridge into the app.
-  - “Profile photo”: picked with the system photo picker (no storage permission), resized on the phone and uploaded only when you tap Save.
+  - “Profile photo”: picked with the system photo picker (no storage permission), resized on the phone and uploaded only when you tap Save in Edit profile or Get started in the welcome step (F12.5).
 - `README.md` **Architecture** tree: add `data/net/` (ConnectivityObserver), `data/DataModule.kt`, `ui/Links.kt`, `ui/TestTags.kt`, and the new packages/files of this round (for example `data/rooms/`, `ui/screens/rooms/`, `assets/rooms_player.html`).
 - `README.md` **Getting Started**: the emulator smoke test does not open Watch Rooms (it would put a guest into a live room).
 - `app/src/main/res/xml/data_extraction_rules.xml` comment: “Android 12+: nothing is backed up to the cloud or copied to a new device. The app keeps only caches, its preferences and its session cookie (PersistentCookieJar, noBackupFilesDir/cookies.json), and a session must not move to another device.”

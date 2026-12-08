@@ -172,6 +172,16 @@ class UnmatchedTitlesTest {
         assertNull(UnmatchedTitles.castLine(item.copy(actors = emptyList())))
     }
 
+    @Test
+    fun theSheetSaysTheCostInWords() {
+        // The sheet's cost badge is silent for TalkBack: its row says the year and the cost.
+        val item = UnmatchedTitles.page("[$tubi]").items.single()
+        assertEquals("2025, Free", UnmatchedTitles.yearAndCost(item))
+        assertEquals("Free with ads", UnmatchedTitles.yearAndCost(item.copy(year = null, viewcost = "ads")))
+        assertEquals("2025, Subscription", UnmatchedTitles.yearAndCost(item.copy(viewcost = "sub")))
+        assertEquals("2025, Watch", UnmatchedTitles.yearAndCost(item.copy(viewcost = "")))
+    }
+
     // ── Paging ────────────────────────────────────────────────────────────
 
     @Test

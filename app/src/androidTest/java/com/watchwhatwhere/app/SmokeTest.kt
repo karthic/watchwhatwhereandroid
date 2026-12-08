@@ -2,6 +2,7 @@ package com.watchwhatwhere.app
 
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -203,6 +204,11 @@ class SmokeTest {
     @Test
     fun t5_signInTabShowsFourProviders() {
         waitForHome()
+        // Signed out, the bar is Home, Providers and Sign in; while Watch Rooms is hidden
+        // (Features.watchRooms) it has no Rooms tab.
+        assertTrue("The bottom bar has no Home tab", tabExists("Home"))
+        assertTrue("The bottom bar has no Sign in tab", tabExists("Sign in"))
+        if (!Features.watchRooms) assertFalse("Watch Rooms is hidden but has a tab", tabExists("Rooms"))
         clickTab("Sign in")
         waitFor("the sign-in screen") { exists(TestTags.LOGIN_SCREEN) }
         for (provider in listOf("google", "microsoft", "facebook", "discord")) {
@@ -317,6 +323,11 @@ class SmokeTest {
     private fun clickTab(label: String) {
         compose.onNode(hasText(label) and hasClickAction()).performClick()
     }
+
+    /** Whether the bottom bar has a tab labelled [label] (a node with the Tab role and that text). */
+    private fun tabExists(label: String) =
+        compose.onAllNodes(hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .fetchSemanticsNodes().isNotEmpty()
 
     private fun offlineBannerShown() = textExists("You're offline")
 

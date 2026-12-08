@@ -409,7 +409,12 @@ private fun UnmatchedSheet(item: UnmatchedTitle, onDismiss: () -> Unit) {
                         modifier = Modifier.semantics { heading() }
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // One node that says the cost in words: the badge is silent (spec §1.5).
+                    val yearAndCost = remember(item) { UnmatchedTitles.yearAndCost(item) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = yearAndCost }
+                    ) {
                         item.year?.let { year ->
                             Text(
                                 text = year,
