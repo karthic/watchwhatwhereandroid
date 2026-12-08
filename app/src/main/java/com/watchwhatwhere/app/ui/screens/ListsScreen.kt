@@ -1172,7 +1172,14 @@ fun ListsScreen(
                     onUseAsShareList = { use -> viewModel.setDefaultShareList(openList, makeDefault = use) }
                 )
                 else -> TopAppBar(
-                    title = { Text(text = "My Lists", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    title = {
+                        Text(
+                            text = "My Lists",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                    },
                     actions = {
                         val ownType = when (tabs[selectedTab]) {
                             ListTab.WATCHLIST -> PublicUserListType.WATCHLIST
@@ -2444,7 +2451,14 @@ private fun ListDetailTopBar(
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     val publicHash = list.hash?.takeIf { ListLinks.isHash(it) && ListPrivacy.canShare(list.privacy) }
     TopAppBar(
-        title = { Text(text = list.nama, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        title = {
+            Text(
+                text = list.nama,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() }
+            )
+        },
         navigationIcon = {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to your lists")
