@@ -69,6 +69,13 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 - **Community Lists & Public Profiles** — Browse the lists members made public (from Home or the Lists tab), open any list page with what its owner liked, watches, has seen or reviewed, see a member's public profile with their public watch list, seen list and shared lists, and copy a list's titles into one of your own. Your own public profile is a tap away in Account. Nothing of other people's is stored on the phone, and adult titles are never shown.
 - **Stays in Sync** — Changes made on one screen show on the others, and the lists keep their place when they reload.
 
+### 🎬 Watch Rooms
+- **Rooms Tab** — Watch YouTube videos together with synced playback, a shared queue and live chat, like the website's Watch Rooms. The list shows your favorite rooms, the rooms you own, moderate or host, and the public rooms, with how many people are in each right now. Join a room from its card or from a pasted room link or code.
+- **Guests Welcome** — Signed out, you can watch any public room; signing in from the room (to chat or for a private room) brings you back into it.
+- **Create & Run a Room** — Create public or password-protected private rooms and choose who controls playback (anyone, anyone can host, or approved hosts only). Owners change the settings or delete the room; owners and moderators make someone the active host, approve hosts, add moderators, mute, kick and ban, with a Members panel that pages through everyone who ever joined.
+- **Synced Player** — YouTube's own player follows the room's host; pause or seek yourself and a “Sync” chip brings you back. The queue takes video and playlist links (up to 500 videos). The player stays at least 200 × 200 dp (YouTube's rule), works in portrait and landscape (with “Hide chat” for a bigger player), pauses in the background and leaves the room after 30 seconds there. Connection drops reconnect by themselves.
+- **Chat Safety** — Chat and whispers with a terms notice; hide someone's messages on this phone, or report a message or a person through the contact page with the details copied. Moderators can mute, kick and ban.
+
 ### 👤 Account & Personalization
 - **Multi-Provider Sign-In** — Sign in with **Google**, **Microsoft**, **Facebook**, or **Discord**.
 - **Edit Profile** — Change your display name and photo (picked with the system photo picker, resized on the phone), make your watch list and seen list public or private, and choose whether to get WatchWhatWhere emails. Reachable from Account, from your public profile, and from the Lists tab when you share a private watch or seen list. Unsaved changes are kept through rotation and ask before they are discarded. A new account gets a short welcome step after signing in, to set its name, photo and email choice.
@@ -94,6 +101,7 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 | **Sign-In Without SDKs** | Google uses Android's Credential Manager. Microsoft, Facebook and Discord sign in on watchwhatwhere.com in a secure browser tab (Auth Tab / Custom Tab), never in an embedded WebView, so the app never sees your password. The site hands the session to the app with a one-time ticket that only works together with a secret verifier the app keeps (the PKCE idea, RFC 7636). |
 | **Session** | The app holds the same session cookie as the website, in app-private, no-backup storage. It is never backed up or copied to another device, and signing out ends it on the server too. |
 | **CSRF Protection** | Every POST to the site carries the site's double-submit CSRF token. |
+| **Watch Rooms** | The room WebSocket (`wss://watchwhatwhere.com/websocket`) is opened without cookies and signed in with a one-time token. The YouTube player runs in a WebView that never gets a site cookie (its cookie store is cleared once), exposes no JavaScript interface to the page, and blocks every navigation away from the player (YouTube's own links open outside). Room chat is plain text; links in it are not clickable. |
 | **No Logging of Secrets** | HTTP logging exists only in debug builds; release builds strip debug logging with R8. |
 | **R8** | Release builds are minified and shrunk. |
 | **Minimal Permissions** | The app asks for `INTERNET` and `ACCESS_NETWORK_STATE`. The merged manifest also lists `USE_BIOMETRIC` and `USE_FINGERPRINT`: normal permissions (granted at install, no prompt) declared by AndroidX Credential Manager, the library behind Google sign-in. The app's own code never uses biometrics. The profile photo comes from the system photo picker, which needs no storage permission. It also lists `com.watchwhatwhere.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (`com.watchwhatwhere.app.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` in debug builds): androidx.core's own permission (protection level signature, so no other app can hold it), which keeps broadcast receivers registered at runtime private to the app on older Android versions. No prompt either. |
@@ -106,7 +114,8 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 | --- | --- |
 | **Language** | Kotlin 2.4.21 (native; no cross-platform frameworks) |
 | **UI** | Jetpack Compose BOM 2026.11.01, Material 3, edge-to-edge, predictive back |
-| **Networking** | Retrofit 3 + OkHttp 5, kotlinx-serialization |
+| **Networking** | Retrofit 3 + OkHttp 5 (also the Watch Rooms WebSocket), kotlinx-serialization |
+| **Video** | The YouTube IFrame Player in a platform WebView, driven with `evaluateJavascript` (no extra library) |
 | **Dependency Injection** | Hilt 2.60 (KSP) |
 | **Images** | Coil 2.7 (250 MB disk cache) |
 | **Offline** | Response cache for public pages + OkHttp HTTP cache |
@@ -126,12 +135,14 @@ com.watchwhatwhere.app/
 │   ├── model/            # Kotlinx Serialization data models
 │   ├── net/              # ConnectivityObserver: is the phone online (validated network)
 │   ├── repository/       # Repositories: cached pages first, then fresh from the network
+│   ├── rooms/            # Watch Rooms: REST, WebSocket, message parsing, the room's state and rules
 │   └── DataModule.kt     # Hilt bindings of the data layer (cache, adult filter, sign-out hooks)
 ├── di/                   # Hilt modules: network (OkHttp, cookie jar, CSRF), app scope
 └── ui/
     ├── components/       # Reusable composables (TitleCard, ErrorScreen, etc.)
     ├── navigation/       # NavHost, route definitions, the bottom bar and app-wide banners
     ├── screens/          # Full-page screen composables
+    │   └── rooms/        # The Rooms tab and a room: player, chat, queue, people, moderation
     ├── theme/            # Material 3 theming (colors, typography)
     ├── Links.kt          # Website pages the app links to; Custom Tab and external opening
     └── TestTags.kt       # Test tags used by the emulator smoke test
