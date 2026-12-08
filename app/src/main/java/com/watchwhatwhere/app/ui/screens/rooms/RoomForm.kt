@@ -131,7 +131,14 @@ internal fun RoomFormFields(
     }
 }
 
-/** A password field with a show/hide toggle; what it holds is never saved. */
+/**
+ * A password field with a show/hide toggle; what it holds is never saved.
+ *
+ * The room forms keep their fields as String state, and a String field can only be masked with
+ * VisualTransformation, which Compose deprecates in favour of the TextFieldState-based
+ * OutlinedSecureTextField: the deprecation is suppressed here alone.
+ */
+@Suppress("DEPRECATION")
 @Composable
 internal fun PasswordField(
     value: String,

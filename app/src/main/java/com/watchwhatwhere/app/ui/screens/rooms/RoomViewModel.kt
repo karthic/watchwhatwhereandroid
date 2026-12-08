@@ -363,9 +363,9 @@ class RoomViewModel @Inject constructor(
         cancelConnectionJobs()
     }
 
+    // ViewModel.onCleared is empty (@EmptySuper): nothing to call after leaving.
     override fun onCleared() {
         leave()
-        super.onCleared()
     }
 
     // ── open flow (spec F14.6) ──────────────────────────────────────────────

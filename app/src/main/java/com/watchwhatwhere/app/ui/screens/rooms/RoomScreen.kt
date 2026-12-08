@@ -84,6 +84,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -97,6 +99,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -155,10 +158,13 @@ fun RoomScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // The app window's size (split screen and free-form windows included), in dp.
+    val windowSize = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.toSize().toDpSize() }
+
     val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     // Landscape on a small phone: the panel can't sit beside a 356 dp player, so it is a sheet.
-    val narrowLandscape = landscape && configuration.screenWidthDp.dp -
-        maxOf(configuration.screenWidthDp.dp * 0.6f, MIN_LANDSCAPE_PLAYER_WIDTH) < MIN_SIDE_PANEL
+    val narrowLandscape = landscape &&
+        windowSize.width - maxOf(windowSize.width * 0.6f, MIN_LANDSCAPE_PLAYER_WIDTH) < MIN_SIDE_PANEL
 
     var tab by rememberSaveable { mutableIntStateOf(TAB_CHAT) }
     var chatHidden by rememberSaveable { mutableStateOf(false) }
@@ -292,7 +298,7 @@ fun RoomScreen(
                             panel(
                                 Modifier
                                     .fillMaxWidth()
-                                    .height(maxOf(MIN_SIDE_PANEL, (configuration.screenHeightDp * 0.75f).dp))
+                                    .height(maxOf(MIN_SIDE_PANEL, windowSize.height * 0.75f))
                             )
                         }
                     }
