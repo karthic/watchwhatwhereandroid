@@ -234,8 +234,8 @@ private fun ProfileContent(
 ) {
     val locale = LocalConfiguration.current.locales[0]
     val name = ListTexts.ownerName(profile.name)
-    val hash = profile.hash.takeIf { ListLinks.isHash(it) }
-    val showLists = hash != null && (profile.watchlistPublic || profile.seenlistPublic)
+    // The member's hash when their watch or seen list is public (the Lists section), else null.
+    val listsHash = profile.hash.takeIf { ListLinks.isHash(it) && (profile.watchlistPublic || profile.seenlistPublic) }
     val rowModifier = Modifier
         .widthIn(max = Dimens.MaxContentWidth)
         .fillMaxWidth()
@@ -275,7 +275,7 @@ private fun ProfileContent(
             }
         }
 
-        if (showLists && hash != null) {
+        if (listsHash != null) {
             item(key = "lists_heading", contentType = "heading") { SectionHeading("Lists", rowModifier) }
             if (profile.watchlistPublic) {
                 item(key = "watchlist", contentType = "row") {
@@ -283,7 +283,7 @@ private fun ProfileContent(
                         icon = Icons.Outlined.BookmarkBorder,
                         title = PublicUserListType.WATCHLIST.title,
                         subtitle = ListTexts.titleCount(profile.watchCount),
-                        onClick = { onUserListClick(hash, PublicUserListType.WATCHLIST) },
+                        onClick = { onUserListClick(listsHash, PublicUserListType.WATCHLIST) },
                         modifier = rowModifier
                     )
                 }
@@ -294,7 +294,7 @@ private fun ProfileContent(
                         icon = Icons.Outlined.Visibility,
                         title = PublicUserListType.SEENLIST.title,
                         subtitle = ListTexts.titleCount(profile.seenCount),
-                        onClick = { onUserListClick(hash, PublicUserListType.SEENLIST) },
+                        onClick = { onUserListClick(listsHash, PublicUserListType.SEENLIST) },
                         modifier = rowModifier
                     )
                 }
@@ -316,7 +316,7 @@ private fun ProfileContent(
             }
         }
 
-        if (!showLists && profile.lists.isEmpty()) {
+        if (listsHash == null && profile.lists.isEmpty()) {
             item(key = "nothing", contentType = "empty") {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,

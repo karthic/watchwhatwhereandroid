@@ -2610,19 +2610,9 @@ private fun ReorderTitles(
                 count = rows.size,
                 enabled = !saving,
                 dragging = dragging,
-                dragHandle = Modifier.pointerInput(item.id, saving) {
-                    if (!saving) {
-                        detectDragGestures(
-                            onDragStart = { dragState.start(item.id) },
-                            onDrag = { change, amount ->
-                                change.consume()
-                                dragState.drag(amount.y)
-                            },
-                            onDragEnd = { dragState.end() },
-                            onDragCancel = { dragState.end() }
-                        )
-                    }
-                },
+                onDragStart = { dragState.start(item.id) },
+                onDrag = dragState::drag,
+                onDragEnd = dragState::end,
                 onMove = { move -> onMoveTitle(item.id, move) },
                 modifier = (
                     if (dragging) {
@@ -2640,7 +2630,11 @@ private fun ReorderTitles(
     }
 }
 
-/** One title in Reorder (min 64 dp; grows with the font size). */
+/**
+ * One title in Reorder (min 64 dp; grows with the font size). Pressing and dragging its handle
+ * moves it ([onDragStart], [onDrag] with the vertical distance, [onDragEnd]); not while saving
+ * ([enabled] false).
+ */
 @Composable
 private fun ReorderRow(
     item: UserListItem,
@@ -2648,11 +2642,16 @@ private fun ReorderRow(
     count: Int,
     enabled: Boolean,
     dragging: Boolean,
-    dragHandle: Modifier,
+    onDragStart: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
     onMove: (ListOrder.Move) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var menuOpen by rememberSaveable { mutableStateOf(false) }
+    val dragStarted by rememberUpdatedState(onDragStart)
+    val dragged by rememberUpdatedState(onDrag)
+    val dragEnded by rememberUpdatedState(onDragEnd)
     val title = item.nama?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown"
     val year = item.startYear?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
     val moves = ListOrder.Move.entries.filter { ListOrder.targetOf(index, count, it) != null }
@@ -2669,7 +2668,20 @@ private fun ReorderRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = dragHandle
+                modifier = Modifier
+                    .pointerInput(item.id, enabled) {
+                        if (enabled) {
+                            detectDragGestures(
+                                onDragStart = { dragStarted() },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    dragged(amount.y)
+                                },
+                                onDragEnd = { dragEnded() },
+                                onDragCancel = { dragEnded() }
+                            )
+                        }
+                    }
                     .size(48.dp)
                     .semantics { contentDescription = "Drag to move “$title”" },
                 contentAlignment = Alignment.Center
