@@ -48,10 +48,11 @@ import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 
 /**
- * The title page's action bar and the session (spec F4, §1.9): while the first session check
- * runs for an account remembered on this phone, the bar waits instead of offering sign-in, and
- * loads the tags once the check says signed in. With no account remembered it is signed out at
- * once.
+ * The title page's action bar and the session (spec F4, §1.9, F1.3): while the first session
+ * check runs for an account remembered on this phone, the bar waits instead of offering sign-in,
+ * and loads the tags once the check says signed in; with no account remembered it is signed out
+ * at once. An action whose answer comes after the app signed out leaves the signed-out bar all
+ * off.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TitleSessionTest {
@@ -68,6 +69,12 @@ class TitleSessionTest {
     /** Every func=tag request ("do" and "tag" fields, e.g. "get/", "del/list"), in order. */
     private val tagRequests = mutableListOf<String>()
 
+    /** Replies to tag changes by "do/tag" ("" = the site's “nobody is signed in”); others succeed. */
+    private val tagReplies = mutableMapOf<String, String>()
+
+    /** Tag changes whose reply waits until the test completes it, by "do/tag". */
+    private val heldTags = mutableMapOf<String, CompletableDeferred<String>>()
+
     private val api = Proxy.newProxyInstance(
         WatchWhatWhereApi::class.java.classLoader,
         arrayOf(WatchWhatWhereApi::class.java),
@@ -77,10 +84,12 @@ class TitleSessionTest {
                 "postAction" -> {
                     @Suppress("UNCHECKED_CAST")
                     val fields = args!![0] as Map<String, String>
-                    if (fields["func"] == "tag") tagRequests += "${fields["do"]}/${fields["tag"].orEmpty()}"
+                    val tag = "${fields["do"]}/${fields["tag"].orEmpty()}"
+                    if (fields["func"] == "tag") tagRequests += tag
                     when {
-                        fields["func"] == "tag" && fields["do"] == "get" -> TAGS.toResponseBody()
-                        else -> """{"success":true}""".toResponseBody()
+                        fields["func"] != "tag" -> """{"success":true}""".toResponseBody()
+                        tag == "get/" -> TAGS.toResponseBody()
+                        else -> answer(args, heldTags.remove(tag)) { tagReplies[tag] ?: """{"success":true}""" }
                     }
                 }
                 "getTitleDetail" -> Response.success(TITLE_JSON.toResponseBody())
@@ -223,6 +232,78 @@ class TitleSessionTest {
         viewModel.viewModelScope.cancel()
     }
 
+    /** Ann signed in, on the title page with her tags (liked, on her watchlist, seen) loaded. */
+    private suspend fun TestScope.annOnTheTitlePage(): Pair<TitleDetailViewModel, List<String>> {
+        val context = TestContext(tmp.newFolder())
+        val auth = authOn(context)
+        assertTrue(auth.checkSession() is AuthState.Authenticated)
+        val viewModel = titlePage(context, auth)
+        val messages = mutableListOf<String>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.messages.collect { messages += it.text } }
+        val tags = viewModel.tagState.value
+        assertEquals("up", tags.vote)
+        assertTrue(tags.onWatchlist && tags.isSeen)
+        return viewModel to messages
+    }
+
+    @Test
+    fun anActionThatSignsTheAppOutLeavesTheSignedOutBarAllOff() = runTest {
+        val (viewModel, messages) = annOnTheTitlePage()
+        // Her session has ended on the site (expired, or signed out on the web).
+        session = ""
+        tagReplies["del/vote"] = ""
+
+        // Un-like: the site answers "nobody is signed in", and the session check confirms it.
+        viewModel.toggleVote("up")
+        runCurrent()
+
+        assertEquals(TitleAccess.SIGNED_OUT, viewModel.access.value)
+        // Not the old vote put back: signed out, every button is off (spec F4).
+        assertEquals(TagState.SignedOut, viewModel.tagState.value)
+        assertEquals(listOf("Couldn't save your vote. You're signed out. Please sign in again."), messages)
+        viewModel.viewModelScope.cancel()
+    }
+
+    @Test
+    fun anActionAnsweredAfterAnotherOneSignedTheAppOutChangesNothing() = runTest {
+        val (viewModel, messages) = annOnTheTitlePage()
+        session = ""
+        // Seen (remove) is still on its way when Watchlist (remove) signs the app out.
+        val seenReply = CompletableDeferred<String>()
+        heldTags["del/seen"] = seenReply
+        tagReplies["del/list"] = ""
+        viewModel.toggleSeen()
+        viewModel.toggleWatchlist()
+        runCurrent()
+        assertEquals(TagState.SignedOut, viewModel.tagState.value)
+
+        seenReply.complete("")
+        runCurrent()
+        assertEquals(TagState.SignedOut, viewModel.tagState.value)
+        assertTrue(viewModel.tagState.value.busy.isEmpty())
+        assertEquals(
+            listOf(
+                "Couldn't remove it from your watchlist. You're signed out. Please sign in again.",
+                "Couldn't remove it from your seen list. You're signed out. Please sign in again."
+            ),
+            messages
+        )
+        viewModel.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aRefusedActionStillPutsBackWhatWasThere() = runTest {
+        val (viewModel, messages) = annOnTheTitlePage()
+        tagReplies["del/list"] = """{"success":false,"error":"Too many changes"}"""
+
+        viewModel.toggleWatchlist()
+        runCurrent()
+        assertTrue(viewModel.tagState.value.onWatchlist)
+        assertTrue(viewModel.tagState.value.busy.isEmpty())
+        assertEquals(listOf("Couldn't remove it from your watchlist. Too many changes"), messages)
+        viewModel.viewModelScope.cancel()
+    }
+
     @Test
     fun theAccessFollowsTheSessionState() {
         assertEquals(TitleAccess.SIGNED_IN, TitleAccess.of(AuthState.Authenticated(ANN), rememberedUser = true))
@@ -236,7 +317,7 @@ class TitleSessionTest {
         const val TITLE_ID = 8627357L
         const val TITLE_JSON = """{"id":8627357,"nama":"True Justice","typa":"tvSeries","genres":["Drama"]}"""
         const val ACCOUNT = """{"myinfo":{"id":"42","name":"Ann","email":"ann@example.com","provider":"google"},"servertime":1765000000}"""
-        const val TAGS = """{"vote":"up","list":"1765000000"}"""
+        const val TAGS = """{"vote":"up","list":"1765000000","seen":"1765000000"}"""
         val ANN = UserInfo(name = "Ann", id = "42")
     }
 }

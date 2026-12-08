@@ -342,6 +342,12 @@ class TitleDetailViewModel @Inject constructor(
      */
     val tagState: StateFlow<TagState> = _tagState.asStateFlow()
 
+    /**
+     * Goes up whenever [tagState] is replaced as a whole ([replaceTags]): an action answered
+     * after that is about a bar that is gone and must not change the new one.
+     */
+    private var tagsGeneration = 0
+
     /** The user's streaming-service preferences (source -> "prio" | "hide"), refreshed from the site. */
     private val _providerPrefs = MutableStateFlow(prefsOf(signedInUser.value))
     val providerPrefs: StateFlow<Map<String, String>> = _providerPrefs.asStateFlow()
@@ -396,7 +402,7 @@ class TitleDetailViewModel @Inject constructor(
                     editorJob?.cancel()
                     reportJob?.cancel()
                     prefsJob?.cancel()
-                    _tagState.value = TagState.SignedOut
+                    replaceTags(TagState.SignedOut)
                     _editor.value = null
                     _ownReview.value = null
                     _report.value = null
@@ -522,44 +528,54 @@ class TitleDetailViewModel @Inject constructor(
         when (access.value) {
             // Signed out: the buttons open sign-in; the site is not asked for tags.
             TitleAccess.SIGNED_OUT -> {
-                _tagState.value = TagState.SignedOut
+                replaceTags(TagState.SignedOut)
                 return
             }
             // The first session check is still out for a remembered account: progress until
             // it answers (signed in: the tags load then; signed out: the sign-in buttons).
             TitleAccess.CHECKING -> {
-                _tagState.value = TagState(isLoading = true)
+                replaceTags(TagState(isLoading = true))
                 return
             }
             TitleAccess.SIGNED_IN -> Unit
         }
         if (titleId <= 0) {
-            _tagState.value = TagState(isLoading = false)
+            replaceTags(TagState(isLoading = false))
             return
         }
-        _tagState.value = TagState(isLoading = true)
+        replaceTags(TagState(isLoading = true))
         tagsJob = viewModelScope.launch {
             profileRepository.getTags(titleId.toString()).fold(
                 onSuccess = { response ->
-                    _tagState.value = TagState(
-                        vote = response.vote?.takeIf { it == "up" || it == "down" },
-                        onWatchlist = response.list != null,
-                        isSeen = response.seen != null,
-                        starRating = (response.star ?: response.starRating)?.toIntOrNull()?.takeIf { it in 1..5 },
-                        isShared = response.share != null,
-                        isLoading = false
+                    replaceTags(
+                        TagState(
+                            vote = response.vote?.takeIf { it == "up" || it == "down" },
+                            onWatchlist = response.list != null,
+                            isSeen = response.seen != null,
+                            starRating = (response.star ?: response.starRating)?.toIntOrNull()?.takeIf { it in 1..5 },
+                            isShared = response.share != null,
+                            isLoading = false
+                        )
                     )
                 },
-                onFailure = { _tagState.value = TagState(isLoading = false, loadError = it) }
+                onFailure = { replaceTags(TagState(isLoading = false, loadError = it)) }
             )
         }
     }
 
     fun retryTags() = loadTags()
 
+    /** Put [state] in place of the whole action bar (tags loaded, signed in or out). */
+    private fun replaceTags(state: TagState) {
+        tagsGeneration++
+        _tagState.value = state
+    }
+
     /**
      * Show [change] at once, then ask the site. A refusal or a network error puts back what was
-     * there ([restore]) and says so in a Snackbar.
+     * there ([restore]) and says so in a Snackbar. An answer that comes after the bar was
+     * replaced (the action itself signed the app out, F1.3, or another account's tags loaded)
+     * leaves the new bar alone: signed out, its buttons stay all off (spec F4).
      */
     private fun mutateTags(
         action: TagAction,
@@ -571,12 +587,15 @@ class TitleDetailViewModel @Inject constructor(
     ) {
         val previous = _tagState.value
         if (previous.requiresSignIn || !previous.canRun(action) || currentTitleId <= 0) return
+        val generation = tagsGeneration
         _tagState.value = change(previous).copy(busy = previous.busy + action)
         viewModelScope.launch {
             val result = request(previous)
-            _tagState.update { current ->
-                val base = if (result.isFailure) restore(current, previous) else current
-                base.copy(busy = base.busy - action)
+            if (generation == tagsGeneration) {
+                _tagState.update { current ->
+                    val base = if (result.isFailure) restore(current, previous) else current
+                    base.copy(busy = base.busy - action)
+                }
             }
             result.fold(
                 onSuccess = { successText?.let { _messages.trySend(DetailMessage(it)) } },
@@ -587,6 +606,7 @@ class TitleDetailViewModel @Inject constructor(
 
     fun toggleVote(direction: String) {
         val id = currentTitleId.toString()
+        val generation = tagsGeneration
         mutateTags(
             action = TagAction.VOTE,
             failText = "Couldn't save your vote.",
@@ -611,8 +631,9 @@ class TitleDetailViewModel @Inject constructor(
                 ).onSuccess {
                     if ((removing || changing) && prev.starRating != null) {
                         profileRepository.tagTitle(titleId = id, tag = "star", action = "del").onFailure { e ->
-                            // The vote is saved; only the old rating is still there.
-                            _tagState.update { it.copy(starRating = prev.starRating) }
+                            // The vote is saved; only the old rating is still there (unless the
+                            // bar was replaced meanwhile, e.g. signed out).
+                            if (generation == tagsGeneration) _tagState.update { it.copy(starRating = prev.starRating) }
                             _messages.trySend(DetailMessage("Couldn't clear your rating. ${e.userMessage()}"))
                         }
                     }
@@ -676,14 +697,18 @@ class TitleDetailViewModel @Inject constructor(
             share()
             return
         }
+        val generation = tagsGeneration
         _tagState.update { it.copy(busy = it.busy + TagAction.SHARE) }
         viewModelScope.launch {
             val result = profileRepository.refreshDefaultShareList()
-            _tagState.update { it.copy(busy = it.busy - TagAction.SHARE) }
+            val sameBar = generation == tagsGeneration
+            if (sameBar) _tagState.update { it.copy(busy = it.busy - TagAction.SHARE) }
             val listId = result.getOrNull()
             val error = result.exceptionOrNull()
             when {
                 error != null -> _messages.trySend(DetailMessage("Couldn't add it to your share list. ${error.userMessage()}"))
+                // Signed out (or another account) meanwhile: nothing more for this tap.
+                !sameBar -> Unit
                 listId != null -> share()
                 else -> {
                     _confirmShareList.value = true
