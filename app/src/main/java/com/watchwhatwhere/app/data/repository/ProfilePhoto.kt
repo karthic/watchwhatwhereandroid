@@ -9,10 +9,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import androidx.core.graphics.createBitmap
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -169,7 +169,7 @@ private class BitmapPhotoEncoder(private val resolver: ContentResolver, private 
                 if (turn.mirrored) postScale(-1f, 1f, w / 2f, h / 2f)
                 postTranslate((outWidth - w) / 2f, (outHeight - h) / 2f)
             }
-            val out = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
+            val out = createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
             Canvas(out).apply {
                 // JPEG has no transparency: transparent parts become white, not black.
                 drawColor(Color.WHITE)
@@ -198,12 +198,18 @@ private class BitmapPhotoEncoder(private val resolver: ContentResolver, private 
      * The photo's EXIF orientation (1 when it has none or it can't be read). Lint suggests
      * AndroidX ExifInterface, a library the app doesn't have; the spec keeps to the platform one
      * (§1.12), whose InputStream constructor exists from API 24, the app's minSdk. It only reads
-     * the orientation tag of a photo the user picked.
+     * the orientation tag of a photo the user picked. Named in full here (no import), so the
+     * suppression covers every use.
      */
     @SuppressLint("ExifInterface")
     private fun readExifOrientation(): Int = try {
-        open().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+        open().use {
+            android.media.ExifInterface(it).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )
+        }
     } catch (_: Exception) {
-        ExifInterface.ORIENTATION_NORMAL
+        android.media.ExifInterface.ORIENTATION_NORMAL
     }
 }
