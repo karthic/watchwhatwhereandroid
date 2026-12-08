@@ -12,7 +12,9 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -83,6 +85,10 @@ class PaginatorTest {
         p.loadMore(); advanceUntilIdle()
         assertNotNull(p.state.value.loadMoreError)
         assertNull(p.state.value.firstPageError)
+        // The footer's (“Couldn't load more”), not a failed refresh.
+        assertNull(p.state.value.refreshError)
+        assertFalse(p.state.value.refreshFailed)
+        assertSame(p.state.value.loadMoreError, p.state.value.footerError)
         assertEquals(listOf(1, 2), p.state.value.items)
         assertFalse(p.state.value.canLoadMore)
         p.loadMore(); advanceUntilIdle()           // no automatic retries while scrolling
@@ -221,19 +227,125 @@ class PaginatorTest {
         var fail = false
         val p = paginator { index ->
             flow {
+                requested += index
                 if (fail) emit(Resource.Failed(IOException("offline")))
                 else emit(Resource.Data(PageOf(if (index == 0) listOf(1, 2) else emptyList(), isLast = index > 0)))
             }
         }
         p.start(); advanceUntilIdle()
         fail = true
+        requested.clear()
         p.refresh(); advanceUntilIdle()
-        assertEquals(listOf(1, 2), p.state.value.items)
-        assertFalse(p.state.value.isRefreshing)
-        assertNotNull(p.state.value.loadMoreError)
+        val state = p.state.value
+        assertEquals(listOf(1, 2), state.items)
+        assertFalse(state.isRefreshing)
+        // Reported apart from a failed next page: where the user pulled (a Snackbar), not as
+        // the footer's “Couldn't load more” at the end of the list.
+        assertTrue(state.refreshFailed)
+        assertNotNull(state.refreshError)
+        assertNull(state.loadMoreError)
+        assertNull(state.firstPageError)
+        // A screen that shows every failure in its footer still does, and waits for its Retry.
+        assertSame(state.refreshError, state.footerError)
+        assertFalse(state.canLoadMoreUnlessFailed)
         fail = false
         p.retry(); advanceUntilIdle()
+        assertEquals(listOf(0, 0), requested)               // Retry refreshes page 0 again
         assertEquals(listOf(1, 2), p.state.value.items)
+        assertNull(p.state.value.error)
+        assertFalse(p.state.value.refreshFailed)
+        assertNull(p.state.value.refreshError)
+    }
+
+    @Test
+    fun theListStillPagesOnAfterAFailedRefresh() = runTest {
+        var failFirstPage = false
+        val p = paginator { index ->
+            flow {
+                requested += index
+                if (failFirstPage && index == 0) emit(Resource.Failed(IOException("offline")))
+                else emit(Resource.Data(PageOf(listOf(index * 10 + 1, index * 10 + 2), isLast = false)))
+            }
+        }
+        p.start(); advanceUntilIdle()
+        failFirstPage = true
+        p.refresh(); advanceUntilIdle()
+        assertNotNull(p.state.value.refreshError)
+        assertTrue(p.state.value.canLoadMore)
+        p.loadMore(); advanceUntilIdle()
+        assertEquals(listOf(0, 0, 1), requested)
+        assertEquals(listOf(1, 2, 11, 12), p.state.value.items)
+        assertNull(p.state.value.error)
+        assertFalse(p.state.value.refreshFailed)
+    }
+
+    @Test
+    fun aFailedNextPageAfterAFailedRefreshIsTheFooters() = runTest {
+        var fail = false
+        val p = paginator { index ->
+            flow {
+                if (fail) emit(Resource.Failed(IOException("offline")))
+                else emit(Resource.Data(PageOf(listOf(index * 10 + 1), isLast = false)))
+            }
+        }
+        p.start(); advanceUntilIdle()
+        fail = true
+        p.refresh(); advanceUntilIdle()
+        assertNotNull(p.state.value.refreshError)
+        p.loadMore(); advanceUntilIdle()
+        assertNotNull(p.state.value.loadMoreError)
+        assertNull(p.state.value.refreshError)
+        assertFalse(p.state.value.canLoadMore)
+        assertEquals(listOf(1), p.state.value.items)
+    }
+
+    @Test
+    fun aFailedRefreshWithNothingShownIsTheFirstPagesError() = runTest {
+        // Page 0 had nothing to show (all filtered out) and was the end: a failed refresh is
+        // then the full-screen error, as nothing is shown to keep.
+        var fail = false
+        val p = paginator { _ ->
+            flow {
+                if (fail) emit(Resource.Failed(IOException("offline")))
+                else emit(Resource.Data(PageOf(emptyList<Int>(), isLast = true)))
+            }
+        }
+        p.start(); advanceUntilIdle()
+        assertTrue(p.state.value.isEmpty)
+        fail = true
+        p.refresh(); advanceUntilIdle()
+        assertNotNull(p.state.value.firstPageError)
+        assertFalse(p.state.value.refreshFailed)
+        assertNull(p.state.value.refreshError)
+        assertNull(p.state.value.loadMoreError)
+    }
+
+    @Test
+    fun eachFailedRefreshIsReportedOnce() = runTest {
+        var fail = false
+        val p = paginator { index ->
+            flow {
+                if (fail) emit(Resource.Failed(IOException("offline")))
+                else emit(Resource.Data(PageOf(listOf(index * 10 + 1), isLast = false)))
+            }
+        }
+        val reported = mutableListOf<Throwable>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            p.state.refreshFailures().collect { reported += it }
+        }
+        p.start(); advanceUntilIdle()
+        fail = true
+        p.loadMore(); advanceUntilIdle()                    // a failed next page: the footer's
+        assertTrue(reported.isEmpty())
+        p.refresh(); advanceUntilIdle()
+        assertEquals(1, reported.size)
+        assertSame(p.state.value.refreshError, reported[0])
+        p.refresh(); advanceUntilIdle()                     // failed again: said again
+        assertEquals(2, reported.size)
+        assertNotSame(reported[0], reported[1])
+        fail = false
+        p.refresh(); advanceUntilIdle()                     // refreshed: nothing to say
+        assertEquals(2, reported.size)
         assertNull(p.state.value.error)
     }
 
@@ -350,9 +462,12 @@ class PaginatorTest {
         assertEquals(listOf(0, 1), requested)            // stops at the failed page
         assertEquals(before, p.state.value.items)        // nothing half-swapped
         assertFalse(p.state.value.isRefreshing)
-        assertNotNull(p.state.value.loadMoreError)
+        assertNotNull(p.state.value.refreshError)        // a failed refresh, not a next page
+        assertNull(p.state.value.loadMoreError)
         assertNull(p.state.value.firstPageError)
-        assertFalse(p.state.value.canLoadMore)
+        // The Lists tab shows it in the footer and pages on only after its Retry.
+        assertNotNull(p.state.value.footerError)
+        assertFalse(p.state.value.canLoadMoreUnlessFailed)
         failing = emptySet()
         p.retry(); advanceUntilIdle()
         assertEquals(listOf(0, 1, 0, 1, 2), requested)   // the whole reload again

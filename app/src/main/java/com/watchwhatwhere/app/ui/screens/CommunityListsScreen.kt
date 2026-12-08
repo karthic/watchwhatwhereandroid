@@ -31,6 +31,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -65,6 +67,7 @@ import com.watchwhatwhere.app.data.repository.ListTexts
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.PagingState
 import com.watchwhatwhere.app.data.repository.PublicListsRepository
+import com.watchwhatwhere.app.data.repository.refreshFailures
 import com.watchwhatwhere.app.ui.components.Avatar
 import com.watchwhatwhere.app.ui.components.EmptyState
 import com.watchwhatwhere.app.ui.components.ErrorScreen
@@ -74,15 +77,20 @@ import com.watchwhatwhere.app.ui.components.getErrorMessage
 import com.watchwhatwhere.app.ui.theme.Dimens
 import com.watchwhatwhere.app.ui.theme.ScreenInsets
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
  * Community Lists (spec F11.2): the public lists of every member with at least one title, most
- * recently changed first, 30 a page. Not saved on the phone (decision D29).
+ * recently changed first, 30 a page. Not saved on the phone (decision D29). A failed pull to
+ * refresh keeps the lists shown and says so in a Snackbar ([message]); a failed next page is
+ * the footer's, with Retry.
  */
 @HiltViewModel
 class CommunityListsViewModel @Inject constructor(
@@ -96,12 +104,22 @@ class CommunityListsViewModel @Inject constructor(
 
     val state: StateFlow<PagingState<CommunityList>> = pager.state
 
+    private val _message = MutableStateFlow<ListsMessage?>(null)
+    /** A Snackbar message: a failed pull to refresh (the lists shown stay). */
+    val message: StateFlow<ListsMessage?> = _message.asStateFlow()
+
     /** Signed in: the empty state's hint points to the Lists tab. */
     val signedIn: StateFlow<Boolean> = authRepository.authState
         .map { it is AuthState.Authenticated }
         .stateIn(viewModelScope, SharingStarted.Eagerly, authRepository.authState.value is AuthState.Authenticated)
 
     init {
+        // Said where the user pulled, once (spec §1.4); the lists shown still page on.
+        viewModelScope.launch {
+            pager.state.refreshFailures().collect { e ->
+                _message.value = ListsMessage(ListTexts.communityRefreshFailed(e))
+            }
+        }
         pager.start()
     }
 
@@ -113,6 +131,11 @@ class CommunityListsViewModel @Inject constructor(
 
     /** Pull to refresh: from the first page again (the lists stay until it arrives). */
     fun refresh() = pager.refresh()
+
+    /** [message] was shown: it goes, unless a newer one replaced it already. */
+    fun messageShown(message: ListsMessage) {
+        _message.compareAndSet(message, null)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -126,6 +149,9 @@ fun CommunityListsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    MessageSnackbars(viewModel.message, snackbarHostState, viewModel::messageShown)
 
     // The next page when the last 5 lists come into view (the intro line is the first item).
     LoadMoreEffect(
@@ -138,6 +164,7 @@ fun CommunityListsScreen(
 
     Scaffold(
         contentWindowInsets = ScreenInsets.content,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -209,6 +236,7 @@ fun CommunityListsScreen(
                                         .fillMaxWidth()
                                 )
                             }
+                            // Only a failed next page: a failed refresh is the Snackbar's.
                             if (state.isLoadingMore || state.loadMoreError != null) {
                                 item(key = "footer", contentType = "footer") {
                                     LoadMoreFooter(

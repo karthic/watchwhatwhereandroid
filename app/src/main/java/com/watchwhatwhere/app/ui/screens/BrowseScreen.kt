@@ -74,7 +74,7 @@ data class BrowseUiState(
     val isRefreshing: Boolean = false,
     /** The first page failed: nothing to show (full-screen error; Retry = [BrowseViewModel.retry]). */
     val error: Throwable? = null,
-    /** A later page failed: keep the list and offer Retry at its end ([BrowseViewModel.retry]). */
+    /** A later page (or a refresh) failed: keep the list and offer Retry at its end ([BrowseViewModel.retry]). */
     val loadMoreError: Throwable? = null,
     /** Loaded and there are no titles (e.g. a genre with none for this type): not an error. */
     val isEmpty: Boolean = false,
@@ -117,10 +117,11 @@ class BrowseViewModel @Inject constructor(
                         isLoading = firstLoad && page.items.isEmpty(),
                         titles = page.items,
                         isLoadingMore = page.isLoadingMore,
-                        canLoadMore = page.canLoadMore,
+                        // A failed refresh shows at the list's end too, with Retry.
+                        canLoadMore = page.canLoadMoreUnlessFailed,
                         isRefreshing = page.isRefreshing,
                         error = page.firstPageError,
-                        loadMoreError = page.loadMoreError,
+                        loadMoreError = page.footerError,
                         isEmpty = page.isEmpty,
                         savedAt = page.savedAt.takeIf { idle }
                     )

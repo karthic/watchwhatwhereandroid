@@ -212,7 +212,7 @@ data class PageState<T>(
     val canLoadMore: Boolean = false,
     /** Nothing could be loaded: full-screen error with Retry (never "empty"). */
     val error: Throwable? = null,
-    /** A later page failed: the list stays, with Retry at its end. */
+    /** A later page (or a refresh or reload) failed: the list stays, with Retry at its end. */
     val loadMoreError: Throwable? = null
 ) {
     val isEmpty: Boolean get() = loaded && items.isEmpty() && error == null
@@ -1039,9 +1039,10 @@ class ListsViewModel @Inject constructor(
         isLoadingMore = isLoadingMore && items.isNotEmpty(),
         isRefreshing = isRefreshing,
         loaded = loaded || endReached,
-        canLoadMore = canLoadMore,
+        // A failed refresh or reload shows at the list's end too, with Retry.
+        canLoadMore = canLoadMoreUnlessFailed,
         error = firstPageError,
-        loadMoreError = loadMoreError
+        loadMoreError = footerError
     )
 
     private companion object {

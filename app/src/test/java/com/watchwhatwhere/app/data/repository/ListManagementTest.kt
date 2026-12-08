@@ -129,6 +129,23 @@ class ListManagementTest {
     }
 
     @Test
+    fun aFailedCommunityRefreshSaysWhy() {
+        assertEquals(
+            "Couldn't refresh the lists. No connection. Check your network and try again.",
+            ListTexts.communityRefreshFailed(java.io.IOException("offline"))
+        )
+        assertEquals(
+            "Couldn't refresh the lists. The site took too long to answer. Please try again.",
+            ListTexts.communityRefreshFailed(java.net.SocketTimeoutException())
+        )
+        // The site's {"success":false}: its text isn't said twice.
+        assertEquals(
+            "Couldn't refresh the lists. Please try again later.",
+            ListTexts.communityRefreshFailed(ServerMessageException(PublicListsJson.COMMUNITY_FAILED))
+        )
+    }
+
+    @Test
     fun theDateIsMonthDayYear() {
         // 2026-12-03 10:00:00 UTC
         assertEquals("Dec 3, 2026", ListTexts.date(1796292000L, Locale.US, utc))

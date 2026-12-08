@@ -128,7 +128,7 @@ data class ProvidersUiState(
     val titlesRefreshing: Boolean = false,
     /** The first page failed (full-screen error with Retry). */
     val titlesError: Throwable? = null,
-    /** A later page failed (footer with Retry; the list stays). */
+    /** A later page (or a refresh) failed (footer with Retry; the list stays). */
     val titlesLoadMoreError: Throwable? = null,
     /** Every page loaded and there are no titles (not an error). */
     val titlesEmpty: Boolean = false,
@@ -215,10 +215,11 @@ class ProvidersViewModel @Inject constructor(
                         titlesLoadingMore = page.isLoadingMore,
                         titlesRefreshing = page.isRefreshing,
                         titlesError = page.firstPageError,
-                        titlesLoadMoreError = page.loadMoreError,
+                        // A failed refresh shows at the list's end too, with Retry.
+                        titlesLoadMoreError = page.footerError,
                         titlesEmpty = page.isEmpty,
                         titlesSavedAt = page.savedAt.takeIf { idle },
-                        canLoadMore = page.canLoadMore
+                        canLoadMore = page.canLoadMoreUnlessFailed
                     )
                 }
             }

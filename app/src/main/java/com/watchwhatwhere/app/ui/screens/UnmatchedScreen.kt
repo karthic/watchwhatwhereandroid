@@ -38,6 +38,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -74,6 +76,8 @@ import com.watchwhatwhere.app.data.model.UnmatchedTitle
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.UnmatchedRepository
 import com.watchwhatwhere.app.data.repository.UnmatchedTitles
+import com.watchwhatwhere.app.data.repository.refreshFailures
+import com.watchwhatwhere.app.data.repository.userMessage
 import com.watchwhatwhere.app.ui.components.CostBadge
 import com.watchwhatwhere.app.ui.components.EmptyState
 import com.watchwhatwhere.app.ui.components.ErrorScreen
@@ -107,7 +111,7 @@ data class UnmatchedUiState(
     val isRefreshing: Boolean = false,
     /** The first block failed: nothing to show (full-screen error with Try Again). */
     val error: Throwable? = null,
-    /** A later block failed: the list stays, Retry at its end. */
+    /** A later block failed: the list stays, Retry at its end (a failed refresh is a Snackbar). */
     val loadMoreError: Throwable? = null,
     /** Loaded, and there are none. */
     val isEmpty: Boolean = false,
@@ -115,7 +119,11 @@ data class UnmatchedUiState(
     val savedAt: Long? = null
 )
 
-/** Unmatched titles (spec F13): the site's blocks of 100, scrolled without end. */
+/**
+ * Unmatched titles (spec F13): the site's blocks of 100, scrolled without end. A failed pull to
+ * refresh keeps the titles shown and says so in a Snackbar ([message]); a failed next block is
+ * the footer's, with Retry.
+ */
 @HiltViewModel
 class UnmatchedViewModel @Inject constructor(
     repository: UnmatchedRepository
@@ -123,6 +131,10 @@ class UnmatchedViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(UnmatchedUiState())
     val uiState: StateFlow<UnmatchedUiState> = _uiState.asStateFlow()
+
+    private val _message = MutableStateFlow<ListsMessage?>(null)
+    /** A Snackbar message: a failed pull to refresh (the titles shown stay). */
+    val message: StateFlow<ListsMessage?> = _message.asStateFlow()
 
     private val paginator = Paginator<UnmatchedTitle, String>(
         scope = viewModelScope,
@@ -152,6 +164,12 @@ class UnmatchedViewModel @Inject constructor(
                 }
             }
         }
+        // Said where the user pulled, once (spec §1.4); the titles shown still page on.
+        viewModelScope.launch {
+            paginator.state.refreshFailures().collect { e ->
+                _message.value = ListsMessage("Couldn't refresh the titles. ${e.userMessage()}")
+            }
+        }
         paginator.start()
     }
 
@@ -168,6 +186,11 @@ class UnmatchedViewModel @Inject constructor(
     fun refresh() {
         paginator.refresh()
     }
+
+    /** [message] was shown: it goes, unless a newer one replaced it already. */
+    fun messageShown(message: ListsMessage) {
+        _message.compareAndSet(message, null)
+    }
 }
 
 /**
@@ -183,8 +206,11 @@ fun UnmatchedScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
+    val snackbarHostState = remember { SnackbarHostState() }
     // The entry whose sheet is open (survives rotation; found again in the reloaded list).
     var openKey by rememberSaveable { mutableStateOf<String?>(null) }
+
+    MessageSnackbars(viewModel.message, snackbarHostState, viewModel::messageShown)
 
     LoadMoreEffect(
         state = gridState,
@@ -195,6 +221,7 @@ fun UnmatchedScreen(
 
     Scaffold(
         contentWindowInsets = ScreenInsets.content,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Unmatched Titles", modifier = Modifier.semantics { heading() }) },
@@ -268,6 +295,7 @@ fun UnmatchedScreen(
                                 items(uiState.items, key = { it.key }, contentType = { "unmatched" }) { item ->
                                     UnmatchedCard(item = item, onClick = { openKey = item.key })
                                 }
+                                // Only a failed next block: a failed refresh is the Snackbar's.
                                 if (uiState.isLoadingMore || uiState.loadMoreError != null) {
                                     item(key = "footer", span = { GridItemSpan(maxLineSpan) }, contentType = "footer") {
                                         LoadMoreFooter(

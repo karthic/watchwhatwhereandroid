@@ -61,7 +61,7 @@ data class ProdCompanyUiState(
     val isRefreshing: Boolean = false,
     /** The first page failed (full-screen error; Retry = [ProdCompanyViewModel.retry]). */
     val error: Throwable? = null,
-    /** A later page failed: keep the list, offer Retry at its end. */
+    /** A later page (or a refresh) failed: keep the list, offer Retry at its end. */
     val loadMoreError: Throwable? = null,
     /** Loaded and the company has no titles: not an error. */
     val isEmpty: Boolean = false,
@@ -96,10 +96,11 @@ class ProdCompanyViewModel @Inject constructor(
                         isLoading = firstLoad && page.items.isEmpty(),
                         titles = page.items,
                         isLoadingMore = page.isLoadingMore,
-                        canLoadMore = page.canLoadMore,
+                        // A failed refresh shows at the list's end too, with Retry.
+                        canLoadMore = page.canLoadMoreUnlessFailed,
                         isRefreshing = page.isRefreshing,
                         error = page.firstPageError,
-                        loadMoreError = page.loadMoreError,
+                        loadMoreError = page.footerError,
                         isEmpty = page.isEmpty,
                         savedAt = page.savedAt.takeIf { idle }
                     )

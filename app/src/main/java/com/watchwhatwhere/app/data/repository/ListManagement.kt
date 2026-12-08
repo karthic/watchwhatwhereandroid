@@ -112,6 +112,17 @@ object ListTexts {
     /** The name of a community list, or “Untitled List” (lists.js). */
     fun communityListName(nama: String): String = nama.trim().ifEmpty { "Untitled List" }
 
+    /**
+     * A failed pull to refresh on Community Lists (the lists shown stay): “Couldn't refresh the
+     * lists. <why>”. The site's own refusal, “Couldn't load the lists. Please try again later.”,
+     * isn't said twice.
+     */
+    fun communityRefreshFailed(error: Throwable): String {
+        val why = error.userMessage()
+        return if (why == PublicListsJson.COMMUNITY_FAILED) "Couldn't refresh the lists. Please try again later."
+        else "Couldn't refresh the lists. $why"
+    }
+
     /** The name of a list on a profile, or “Untitled” (userProfile.js). */
     fun profileListName(nama: String): String = nama.trim().ifEmpty { "Untitled" }
 
