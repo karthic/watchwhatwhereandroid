@@ -2,12 +2,14 @@ package com.watchwhatwhere.app.data.repository
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import com.watchwhatwhere.app.BuildConfig
 import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
 import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.LoginCheckResponse
+import com.watchwhatwhere.app.data.model.MyInfo
 import com.watchwhatwhere.app.data.model.ProviderPref
 import com.watchwhatwhere.app.data.model.SignInResult
 import com.watchwhatwhere.app.data.model.UserInfo
@@ -30,6 +32,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -37,6 +41,7 @@ import retrofit2.HttpException
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -52,6 +57,12 @@ import javax.inject.Singleton
  *    challenge; the site signs the browser in with its normal web logins and redirects back to
  *    <scheme>://auth with a one-time ticket, which only this app can redeem because only it
  *    knows the verifier (server: inputs/app_auth_lib.php).
+ *
+ * The session is checked at startup, again when the app comes back to the front or the network
+ * comes back (AppNavigation, [SessionCheckPolicy]), and to confirm the "nobody is signed in"
+ * reply a signed-in-only request got ([SessionProbe]): a session that ended on the server (7-day
+ * expiry, signed out or deleted elsewhere) moves the app to signed out instead of leaving every
+ * action failing.
  */
 @Singleton
 class AuthRepository @Inject constructor(
@@ -61,7 +72,7 @@ class AuthRepository @Inject constructor(
     private val signOutHooks: Set<@JvmSuppressWildcards SignOutHook>,
     @ApplicationScope private val appScope: CoroutineScope,
     @ApplicationContext context: Context
-) {
+) : SessionProbe {
     companion object {
         private const val TAG = "AuthRepository"
         private const val PREFS = "auth"
@@ -93,6 +104,26 @@ class AuthRepository @Inject constructor(
     /** Results of sign-ins that finish outside the login screen's own call (the handoff). */
     val signInResults: SharedFlow<SignInResult> = _signInResults.asSharedFlow()
 
+    @Volatile private var lastAnsweredAt: Long? = null
+    @Volatile private var lastCheckError: Exception? = null
+    private val confirmer = SessionConfirmer()
+    private val welcome = WelcomeTracker()
+
+    /**
+     * The account ([accountKey]) whose welcome step is waiting to be shown (spec F12.5): the site
+     * said in this run that it was just made. Null when there is none.
+     */
+    val pendingWelcome: StateFlow<String?> = welcome.pending
+
+    /**
+     * When the server last answered a session check or a sign-in ([SystemClock.elapsedRealtime]),
+     * or null when it hasn't in this run.
+     */
+    val lastSuccessfulCheckAt: Long? get() = lastAnsweredAt
+
+    /** The last session check couldn't reach the server (or failed): check again at the next chance. */
+    val lastCheckFailed: Boolean get() = lastCheckError != null
+
     // ── Session ─────────────────────────────────────────────────────────────
 
     /**
@@ -101,43 +132,91 @@ class AuthRepository @Inject constructor(
      */
     suspend fun checkSession(): AuthState = sessionMutex.withLock { checkSessionLocked() }
 
+    /**
+     * Check the session again in the background, for example after the profile changed (the
+     * Account screen then shows the new name and photo). Finishes even if the screen that asked
+     * is closed meanwhile.
+     */
+    fun recheckSession() {
+        appScope.launch { checkSession() }
+    }
+
     /** A signed-in account is remembered on this device (it was signed in at the last check). */
     fun hasRememberedUser(): Boolean = prefs.contains(KEY_USER)
 
+    /** The welcome step of [account] was saved or skipped: it doesn't come back. */
+    fun welcomeDone(account: String) {
+        welcome.done(account)
+    }
+
+    /**
+     * [SessionProbe]: a signed-in-only request got the "nobody is signed in" reply. A session
+     * check decides what the user is told (and an ended session signs the app out, as at startup).
+     */
+    override suspend fun confirmNoSession(): Exception =
+        when (val outcome = confirmer.confirm { sessionMutex.withLock { runCheckLocked() }.confirmation() }) {
+            SessionConfirmation.SignedIn -> ActionUnavailableException()
+            SessionConfirmation.SignedOut -> NotSignedInException()
+            is SessionConfirmation.Failed -> outcome.error
+        }
+
     /** [checkSession] for a caller that already holds [sessionMutex]. */
-    private suspend fun checkSessionLocked(): AuthState {
+    private suspend fun checkSessionLocked(): AuthState = runCheckLocked().state
+
+    /** A session check's new state, and the error when the server couldn't be asked. */
+    private data class CheckResult(val state: AuthState, val error: Exception? = null) {
+        fun confirmation(): SessionConfirmation = when {
+            error != null -> SessionConfirmation.Failed(error)
+            state is AuthState.Authenticated -> SessionConfirmation.SignedIn
+            else -> SessionConfirmation.SignedOut
+        }
+    }
+
+    /** The session check itself (caller holds [sessionMutex]). */
+    private suspend fun runCheckLocked(): CheckResult {
         // The session this request carries: a "nobody is signed in" answer is about it only.
         val sentSession = sessionCookie()
-        val newState = try {
+        val result = try {
             val body = api.checkSession().string()
-            val user = parseUser(body)
+            val reply = parseSession(body)
             when {
-                user != null -> {
-                    saveLastUser(user)
-                    AuthState.Authenticated(user)
+                reply != null -> {
+                    saveLastUser(reply.user)
+                    answered()
+                    welcome.onSignedIn(accountKey(reply.user), reply.isNew)
+                    CheckResult(AuthState.Authenticated(reply.user))
                 }
                 !noSessionAnswerApplies(sentSession, sessionCookie()) ->
                     // A sign-in set a new session while this request was out: keep it.
-                    keptState()
+                    CheckResult(keptState())
                 else -> {
                     // The server says there is no session (expired or signed out elsewhere).
                     val hadAccount = accountEnded(_authState.value, hasRememberedUser())
                     cookieJar.clear(SESSION_COOKIES)
                     clearLastUser()
+                    welcome.signedOut()
                     // Forget that account's data as Sign out does. A website sign-in that is
                     // under way (its verifier) is kept: it is not that account's.
                     if (hadAccount) runSignOutHooks()
-                    AuthState.Unauthenticated
+                    answered()
+                    CheckResult(AuthState.Unauthenticated)
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (e !is IOException && e !is HttpException) Log.e(TAG, "Session check failed", e)
-            keptState()
+            lastCheckError = e
+            CheckResult(keptState(), e)
         }
-        _authState.value = newState
-        return newState
+        _authState.value = result.state
+        return result
+    }
+
+    /** The server just answered a session check or a sign-in. */
+    private fun answered() {
+        lastAnsweredAt = SystemClock.elapsedRealtime()
+        lastCheckError = null
     }
 
     /** The state when the server's answer can't be used: as it was, or the last known user. */
@@ -164,7 +243,9 @@ class AuthRepository @Inject constructor(
             cookieJar.clear(SESSION_COOKIES)
             clearLastUser()
             clearPending()
+            welcome.signedOut()
             runSignOutHooks()
+            confirmer.reset()
             _authState.value = AuthState.Unauthenticated
         }
     }
@@ -190,9 +271,14 @@ class AuthRepository @Inject constructor(
             // (sent without the new cookie) can't answer "signed out" afterwards and clear it.
             return sessionMutex.withLock {
                 val body = api.loginWithProvider(fields = mapOf("provider" to "google", "accesstoken" to idToken)).string()
-                val user = parseUser(body)
-                if (user != null) {
+                val reply = parseSession(body)
+                if (reply != null) {
+                    val user = reply.user
                     saveLastUser(user)
+                    answered()
+                    confirmer.reset()
+                    // A new Google account: the sign-in reply is the one that says so (spec F12.5).
+                    welcome.onSignedIn(accountKey(user), reply.isNew)
                     _authState.value = AuthState.Authenticated(user)
                     SignInResult.Success
                 } else {
@@ -285,7 +371,10 @@ class AuthRepository @Inject constructor(
                 response.errorBody()?.close()
                 when {
                     !response.isSuccessful -> SignInResult.Failed("Sign-in didn't finish. Please try again.")
-                    checkSessionLocked() is AuthState.Authenticated -> SignInResult.Success
+                    checkSessionLocked() is AuthState.Authenticated -> {
+                        confirmer.reset()
+                        SignInResult.Success
+                    }
                     else -> SignInResult.Failed("Sign-in didn't finish. Please try again.")
                 }
             }
@@ -310,27 +399,13 @@ class AuthRepository @Inject constructor(
             null
         }
 
-    private fun parseUser(body: String): UserInfo? {
-        val info = decodeLogin(body)?.myinfo ?: return null
-        val name = listOf(info.name, info.nama, info.loginname, info.email).firstOrNull { !it.isNullOrBlank() }
-            ?: return null
-        return UserInfo(
-            name = name,
-            id = info.id?.takeIf { it.isNotBlank() },
-            email = info.email?.takeUnless { it.endsWith("@ms.user") || it.endsWith("@discord.user") },
-            picture = absoluteUrl(info.picture),
-            provider = info.provider,
-            providerPrefs = (info.providerprefs as? JsonObject)?.entries?.mapNotNull { (source, status) ->
-                (status as? JsonPrimitive)?.content?.let { ProviderPref(source, it) }
-            } ?: emptyList()
-        )
-    }
+    /** A session reply's signed-in user and whether the site says the account is new. */
+    private class SessionReply(val user: UserInfo, val isNew: Boolean)
 
-    private fun absoluteUrl(url: String?): String? = when {
-        url.isNullOrBlank() -> null
-        url.startsWith("https://") -> url
-        url.startsWith("/") -> SITE_BASE_URL.trimEnd('/') + url
-        else -> null
+    private fun parseSession(body: String): SessionReply? {
+        val info = decodeLogin(body)?.myinfo ?: return null
+        val user = userInfoOf(info) ?: return null
+        return SessionReply(user, WelcomeTracker.isNewAccount(info.isNew))
     }
 
     private fun saveLastUser(user: UserInfo) {
@@ -362,6 +437,52 @@ class AuthRepository @Inject constructor(
 }
 
 private const val GOOGLE_NOT_VERIFIED = "Google sign-in couldn't be verified. Please try again."
+
+/**
+ * The signed-in user from a session check's myinfo, or null when it names nobody. The site's
+ * placeholder emails ([isPlaceholderEmail]) are left out; a site-relative photo is made
+ * absolute; the watch and seen lists are private only when the site says "0" (spec F11.6).
+ */
+internal fun userInfoOf(info: MyInfo): UserInfo? {
+    val name = listOf(info.name, info.nama, info.loginname, info.email).firstOrNull { !it.isNullOrBlank() }
+        ?: return null
+    return UserInfo(
+        name = name,
+        id = info.id?.takeIf { it.isNotBlank() },
+        email = info.email?.takeUnless { isPlaceholderEmail(it) },
+        picture = absoluteUrl(info.picture),
+        provider = info.provider,
+        providerPrefs = (info.providerprefs as? JsonObject)?.entries?.mapNotNull { (source, status) ->
+            (status as? JsonPrimitive)?.content?.let { ProviderPref(source, it) }
+        } ?: emptyList(),
+        hash = info.hash?.trim()?.takeIf { ListLinks.isHash(it) },
+        watchPrivate = isPrivateSetting(info.watchprivacy),
+        seenPrivate = isPrivateSetting(info.seenprivacy)
+    )
+}
+
+/**
+ * An address the site made up for an account whose provider gave it none (getuser.php):
+ * <oid>@ms.user (Microsoft), <id>@discord.user (Discord), <hash>@apple.user (Sign in with Apple
+ * without a shared email). Never shown as the account's email.
+ */
+internal fun isPlaceholderEmail(email: String): Boolean {
+    val address = email.trim().lowercase(Locale.ROOT)
+    return PLACEHOLDER_EMAIL_DOMAINS.any { address.endsWith(it) }
+}
+
+private val PLACEHOLDER_EMAIL_DOMAINS = listOf("@ms.user", "@discord.user", "@apple.user")
+
+/** A users_data privacy value: private only when it is "0" (as viewuserlist reads it). */
+private fun isPrivateSetting(value: JsonElement?): Boolean =
+    (value as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content?.trim() == "0"
+
+private fun absoluteUrl(url: String?): String? = when {
+    url.isNullOrBlank() -> null
+    url.startsWith("https://") -> url
+    url.startsWith("/") -> SITE_BASE_URL.trimEnd('/') + url
+    else -> null
+}
 
 /**
  * A session check's "nobody is signed in" answer is about the session cookie that request

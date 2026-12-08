@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.filled.StarHalf
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -86,15 +88,18 @@ import coil.request.ImageRequest
 import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.CastMember
 import com.watchwhatwhere.app.data.model.Episode
+import com.watchwhatwhere.app.data.model.EpisodeLinks
+import com.watchwhatwhere.app.data.model.EpisodeWatch
 import com.watchwhatwhere.app.data.model.ProductionCompany
 import com.watchwhatwhere.app.data.model.Review
 import com.watchwhatwhere.app.data.model.ReviewReportReason
 import com.watchwhatwhere.app.data.model.ReviewReports
+import com.watchwhatwhere.app.data.model.SeriesLink
 import com.watchwhatwhere.app.data.model.TitleDetail
 import com.watchwhatwhere.app.data.model.UserInfo
 import com.watchwhatwhere.app.data.model.Video
 import com.watchwhatwhere.app.data.model.WatchUrl
-import com.watchwhatwhere.app.data.net.ConnectivityObserver
+import com.watchwhatwhere.app.data.net.NetworkStatus
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
 import com.watchwhatwhere.app.data.repository.NotAvailableReason
@@ -108,8 +113,10 @@ import com.watchwhatwhere.app.di.SITE_BASE_URL
 import com.watchwhatwhere.app.ui.SiteLinks
 import com.watchwhatwhere.app.ui.TestTags
 import com.watchwhatwhere.app.ui.components.ErrorScreen
+import com.watchwhatwhere.app.ui.components.FreeBadge
 import com.watchwhatwhere.app.ui.components.StreamingLogo
 import com.watchwhatwhere.app.ui.components.TitleCarousel
+import com.watchwhatwhere.app.ui.components.openWatchUrl
 import com.watchwhatwhere.app.ui.components.savedAgo
 import com.watchwhatwhere.app.ui.openExternal
 import com.watchwhatwhere.app.ui.openWebPage
@@ -125,7 +132,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -155,6 +161,31 @@ data class TitleDetailUiState(
 /** The signed-in user's actions on a title. */
 enum class TagAction { VOTE, WATCHLIST, SEEN, STAR, SHARE }
 
+/**
+ * Whose actions the title page offers (spec F4, §1.9): the signed-in user's, the signed-out
+ * buttons that open sign-in, or neither yet while the first session check runs for an account
+ * remembered on this phone (the bottom bar keeps the signed-in tabs then, and the action bar
+ * shows its progress until the answer).
+ */
+enum class TitleAccess {
+    SIGNED_IN,
+    CHECKING,
+    SIGNED_OUT;
+
+    companion object {
+        fun of(state: AuthState, rememberedUser: Boolean): TitleAccess = when (state) {
+            is AuthState.Authenticated -> SIGNED_IN
+            AuthState.Unauthenticated -> SIGNED_OUT
+            // With no account remembered the check can only end signed out: no need to wait.
+            AuthState.Unknown -> if (rememberedUser) CHECKING else SIGNED_OUT
+        }
+    }
+}
+
+/**
+ * The action bar's model: the user's tags, or [requiresSignIn] when nobody is signed in (the
+ * buttons show, all off, and a tap opens sign-in; no tags are asked for).
+ */
 data class TagState(
     val vote: String? = null,       // "up" or "down"
     val onWatchlist: Boolean = false,
@@ -165,8 +196,15 @@ data class TagState(
     /** The user's tags couldn't be loaded: the buttons would show the wrong state, so offer Retry. */
     val loadError: Throwable? = null,
     /** Actions waiting for the site's answer (their buttons show progress and are disabled). */
-    val busy: Set<TagAction> = emptySet()
+    val busy: Set<TagAction> = emptySet(),
+    /** Nobody is signed in: every button opens sign-in instead (spec F4). */
+    val requiresSignIn: Boolean = false
 ) {
+    companion object {
+        /** Signed out: the buttons, all off, each opening sign-in. */
+        val SignedOut = TagState(isLoading = false, requiresSignIn = true)
+    }
+
     /** The vote and the rating change each other on the site, so they wait for each other. */
     fun canRun(action: TagAction): Boolean {
         if (isLoading || loadError != null || action in busy) return false
@@ -252,8 +290,8 @@ class TitleDetailViewModel @Inject constructor(
     private val repository: TitleRepository,
     private val profileRepository: ProfileRepository,
     private val configRepository: MobileConfigRepository,
-    authRepository: AuthRepository,
-    connectivity: ConnectivityObserver,
+    private val authRepository: AuthRepository,
+    connectivity: NetworkStatus,
     private val hiddenReviewers: HiddenReviewers
 ) : ViewModel() {
 
@@ -278,13 +316,38 @@ class TitleDetailViewModel @Inject constructor(
         .map { (it as? AuthState.Authenticated)?.user }
         .stateIn(viewModelScope, SharingStarted.Eagerly, (authRepository.authState.value as? AuthState.Authenticated)?.user)
 
+    /** Signed in, signed out, or waiting for the first session check ([TitleAccess]). */
+    val access: StateFlow<TitleAccess> = authRepository.authState
+        .map { TitleAccess.of(it, authRepository.hasRememberedUser()) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            TitleAccess.of(authRepository.authState.value, authRepository.hasRememberedUser())
+        )
+
     val hiddenReviewAuthors: StateFlow<Set<String>> = hiddenReviewers.hidden
 
     private val _uiState = MutableStateFlow(TitleDetailUiState())
     val uiState: StateFlow<TitleDetailUiState> = _uiState.asStateFlow()
 
-    private val _tagState = MutableStateFlow(TagState(isLoading = false))
+    private val _tagState = MutableStateFlow(
+        when (access.value) {
+            TitleAccess.SIGNED_IN -> TagState(isLoading = false)
+            TitleAccess.CHECKING -> TagState(isLoading = true)
+            TitleAccess.SIGNED_OUT -> TagState.SignedOut
+        }
+    )
+    /**
+     * The action bar: the user's tags, the signed-out buttons ([TagState.requiresSignIn]), or its
+     * progress while the first session check runs ([TitleAccess.CHECKING]).
+     */
     val tagState: StateFlow<TagState> = _tagState.asStateFlow()
+
+    /**
+     * Goes up whenever [tagState] is replaced as a whole ([replaceTags]): an action answered
+     * after that is about a bar that is gone and must not change the new one.
+     */
+    private var tagsGeneration = 0
 
     /** The user's streaming-service preferences (source -> "prio" | "hide"), refreshed from the site. */
     private val _providerPrefs = MutableStateFlow(prefsOf(signedInUser.value))
@@ -329,17 +392,18 @@ class TitleDetailViewModel @Inject constructor(
         savedStateHandle.get<Long>(ARG_TITLE_ID)?.takeIf { it > 0 }?.let { load(it) }
 
         viewModelScope.launch {
-            // Signing in or out while the page is open (the first value is the current state).
-            signedInUser.map { it != null }.distinctUntilChanged().drop(1).collect { signedIn ->
-                _providerPrefs.value = prefsOf(signedInUser.value)
-                if (signedIn) {
+            // Signing in or out while the page is open, and the answer of the first session
+            // check (the first value is the current state).
+            access.drop(1).collect { now ->
+                _providerPrefs.value = prefsOf((authRepository.authState.value as? AuthState.Authenticated)?.user)
+                if (now != TitleAccess.SIGNED_OUT) {
                     if (currentTitleId > 0) loadTags()
                 } else {
                     tagsJob?.cancel()
                     editorJob?.cancel()
                     reportJob?.cancel()
                     prefsJob?.cancel()
-                    _tagState.value = TagState(isLoading = false)
+                    replaceTags(TagState.SignedOut)
                     _editor.value = null
                     _ownReview.value = null
                     _report.value = null
@@ -438,7 +502,8 @@ class TitleDetailViewModel @Inject constructor(
      */
     private fun refreshProviderPrefsIfDue() {
         if (signedInUser.value == null) return
-        if (_uiState.value.detail?.watchurls.isNullOrEmpty()) return
+        val detail = _uiState.value.detail
+        if (detail?.watchurls.isNullOrEmpty() && detail?.watchEpisodes == null) return
         val version = repository.providerPrefsVersion.value
         val now = SystemClock.elapsedRealtime()
         if (lastPrefsRefresh != 0L && now - lastPrefsRefresh < PREFS_REFRESH_MS && version == prefsVersionSeen) return
@@ -461,33 +526,57 @@ class TitleDetailViewModel @Inject constructor(
     private fun loadTags() {
         val titleId = currentTitleId
         tagsJob?.cancel()
-        if (signedInUser.value == null || titleId <= 0) {
-            _tagState.value = TagState(isLoading = false)
+        when (access.value) {
+            // Signed out: the buttons open sign-in; the site is not asked for tags.
+            TitleAccess.SIGNED_OUT -> {
+                replaceTags(TagState.SignedOut)
+                return
+            }
+            // The first session check is still out for a remembered account: progress until
+            // it answers (signed in: the tags load then; signed out: the sign-in buttons).
+            TitleAccess.CHECKING -> {
+                replaceTags(TagState(isLoading = true))
+                return
+            }
+            TitleAccess.SIGNED_IN -> Unit
+        }
+        if (titleId <= 0) {
+            replaceTags(TagState(isLoading = false))
             return
         }
-        _tagState.value = TagState(isLoading = true)
+        replaceTags(TagState(isLoading = true))
         tagsJob = viewModelScope.launch {
             profileRepository.getTags(titleId.toString()).fold(
                 onSuccess = { response ->
-                    _tagState.value = TagState(
-                        vote = response.vote?.takeIf { it == "up" || it == "down" },
-                        onWatchlist = response.list != null,
-                        isSeen = response.seen != null,
-                        starRating = (response.star ?: response.starRating)?.toIntOrNull()?.takeIf { it in 1..5 },
-                        isShared = response.share != null,
-                        isLoading = false
+                    replaceTags(
+                        TagState(
+                            vote = response.vote?.takeIf { it == "up" || it == "down" },
+                            onWatchlist = response.list != null,
+                            isSeen = response.seen != null,
+                            starRating = (response.star ?: response.starRating)?.toIntOrNull()?.takeIf { it in 1..5 },
+                            isShared = response.share != null,
+                            isLoading = false
+                        )
                     )
                 },
-                onFailure = { _tagState.value = TagState(isLoading = false, loadError = it) }
+                onFailure = { replaceTags(TagState(isLoading = false, loadError = it)) }
             )
         }
     }
 
     fun retryTags() = loadTags()
 
+    /** Put [state] in place of the whole action bar (tags loaded, signed in or out). */
+    private fun replaceTags(state: TagState) {
+        tagsGeneration++
+        _tagState.value = state
+    }
+
     /**
      * Show [change] at once, then ask the site. A refusal or a network error puts back what was
-     * there ([restore]) and says so in a Snackbar.
+     * there ([restore]) and says so in a Snackbar. An answer that comes after the bar was
+     * replaced (the action itself signed the app out, F1.3, or another account's tags loaded)
+     * leaves the new bar alone: signed out, its buttons stay all off (spec F4).
      */
     private fun mutateTags(
         action: TagAction,
@@ -498,13 +587,16 @@ class TitleDetailViewModel @Inject constructor(
         request: suspend (previous: TagState) -> Result<Unit>
     ) {
         val previous = _tagState.value
-        if (!previous.canRun(action) || currentTitleId <= 0) return
+        if (previous.requiresSignIn || !previous.canRun(action) || currentTitleId <= 0) return
+        val generation = tagsGeneration
         _tagState.value = change(previous).copy(busy = previous.busy + action)
         viewModelScope.launch {
             val result = request(previous)
-            _tagState.update { current ->
-                val base = if (result.isFailure) restore(current, previous) else current
-                base.copy(busy = base.busy - action)
+            if (generation == tagsGeneration) {
+                _tagState.update { current ->
+                    val base = if (result.isFailure) restore(current, previous) else current
+                    base.copy(busy = base.busy - action)
+                }
             }
             result.fold(
                 onSuccess = { successText?.let { _messages.trySend(DetailMessage(it)) } },
@@ -515,6 +607,7 @@ class TitleDetailViewModel @Inject constructor(
 
     fun toggleVote(direction: String) {
         val id = currentTitleId.toString()
+        val generation = tagsGeneration
         mutateTags(
             action = TagAction.VOTE,
             failText = "Couldn't save your vote.",
@@ -539,8 +632,9 @@ class TitleDetailViewModel @Inject constructor(
                 ).onSuccess {
                     if ((removing || changing) && prev.starRating != null) {
                         profileRepository.tagTitle(titleId = id, tag = "star", action = "del").onFailure { e ->
-                            // The vote is saved; only the old rating is still there.
-                            _tagState.update { it.copy(starRating = prev.starRating) }
+                            // The vote is saved; only the old rating is still there (unless the
+                            // bar was replaced meanwhile, e.g. signed out).
+                            if (generation == tagsGeneration) _tagState.update { it.copy(starRating = prev.starRating) }
                             _messages.trySend(DetailMessage("Couldn't clear your rating. ${e.userMessage()}"))
                         }
                     }
@@ -595,7 +689,7 @@ class TitleDetailViewModel @Inject constructor(
      */
     fun onShareClick() {
         val state = _tagState.value
-        if (!state.canRun(TagAction.SHARE)) return
+        if (state.requiresSignIn || !state.canRun(TagAction.SHARE)) return
         if (state.isShared) {
             unshare()
             return
@@ -604,14 +698,18 @@ class TitleDetailViewModel @Inject constructor(
             share()
             return
         }
+        val generation = tagsGeneration
         _tagState.update { it.copy(busy = it.busy + TagAction.SHARE) }
         viewModelScope.launch {
             val result = profileRepository.refreshDefaultShareList()
-            _tagState.update { it.copy(busy = it.busy - TagAction.SHARE) }
+            val sameBar = generation == tagsGeneration
+            if (sameBar) _tagState.update { it.copy(busy = it.busy - TagAction.SHARE) }
             val listId = result.getOrNull()
             val error = result.exceptionOrNull()
             when {
                 error != null -> _messages.trySend(DetailMessage("Couldn't add it to your share list. ${error.userMessage()}"))
+                // Signed out (or another account) meanwhile: nothing more for this tap.
+                !sameBar -> Unit
                 listId != null -> share()
                 else -> {
                     _confirmShareList.value = true
@@ -942,8 +1040,12 @@ private fun TitleDetailContent(
     val hiddenAuthors by viewModel.hiddenReviewAuthors.collectAsStateWithLifecycle()
     val confirmShareList by viewModel.confirmShareList.collectAsStateWithLifecycle()
     val report by viewModel.report.collectAsStateWithLifecycle()
+    val access by viewModel.access.collectAsStateWithLifecycle()
 
     val signedIn = user != null
+    // Known to be signed out: only then do the buttons offer sign-in (not while the first
+    // session check runs for a remembered account).
+    val signedOut = access == TitleAccess.SIGNED_OUT
     val listState = rememberLazyListState()
     val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
     // A review reported through the contact page (signed out, or one the site can't identify).
@@ -961,6 +1063,21 @@ private fun TitleDetailContent(
     val reviews = remember(detail.reviewsSite, detail.reviews, user?.name, ownReview) {
         reviewsOf(detail, user?.name, ownReview)
     }
+    val seriesLink = remember(detail) { EpisodeLinks.seriesOf(detail) }
+    // Watch episodes (spec F6): worked out when the page was read; ordered by the preferences here.
+    val episodeWatch = detail.watchEpisodes
+    val episodeTiles = remember(episodeWatch, prefs) {
+        episodeWatch?.let { EpisodeWatch.ordered(it.tiles, prefs) }.orEmpty()
+    }
+    // The tile whose episode sheet is open. Kept here, outside the list: a list item exists only
+    // while it is on screen, so a sheet kept by the section would close when a rotation leaves it
+    // off screen, and open again by itself when it scrolls back (spec §1.7).
+    var openEpisodeTile by rememberSaveable { mutableStateOf<String?>(null) }
+    val episodeSheetTile = EpisodeWatch.tileOf(episodeTiles, openEpisodeTile)
+    LaunchedEffect(openEpisodeTile, episodeSheetTile) {
+        // That tile is gone (the page was refreshed): the sheet stays closed.
+        if (openEpisodeTile != null && episodeSheetTile == null) openEpisodeTile = null
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -976,6 +1093,17 @@ private fun TitleDetailContent(
         ) {
             item(key = "header") { TitleHeader(detail = detail, height = backdropHeight) }
 
+            // An episode page: the series it belongs to, with its season and number.
+            seriesLink?.let { link ->
+                item(key = "series") {
+                    SeriesRow(
+                        link = link,
+                        onClick = { onTitleClick(link.seriesId) },
+                        modifier = Modifier.detailWidth()
+                    )
+                }
+            }
+
             val savedAt = uiState.savedAt
             if (savedAt != null && uiState.refreshError != null) {
                 item(key = "saved") {
@@ -988,8 +1116,10 @@ private fun TitleDetailContent(
                 }
             }
 
-            // Ratings and lists: signed in and online only (the site must confirm every change).
-            if (signedIn && isOnline) {
+            // Ratings and lists: online only (the site must confirm every change). Signed out the
+            // buttons show too, and a tap opens sign-in (back here afterwards); while the first
+            // session check runs for a remembered account, the bar shows progress until it answers.
+            if (isOnline && (!signedOut || onSignInClick != null)) {
                 item(key = "actions") {
                     TitleActionBar(
                         tagState = tagState,
@@ -999,6 +1129,7 @@ private fun TitleDetailContent(
                         onSetStar = viewModel::setStarRating,
                         onShare = viewModel::onShareClick,
                         onRetry = viewModel::retryTags,
+                        onSignIn = { onSignInClick?.invoke() },
                         modifier = Modifier.detailWidth()
                     )
                 }
@@ -1044,12 +1175,27 @@ private fun TitleDetailContent(
                 }
             }
 
+            // Links to single episodes (spec F6), also when the series has no links of its own.
+            if (episodeWatch != null && episodeTiles.isNotEmpty()) {
+                item(key = "episode_watch") {
+                    EpisodeWatchSection(
+                        model = episodeWatch,
+                        tiles = episodeTiles,
+                        prefs = prefs,
+                        onTileClick = { openEpisodeTile = it.key },
+                        modifier = Modifier.detailWidth()
+                    )
+                }
+            }
+
             detail.episodes?.takeIf { it.isNotEmpty() }?.let { episodes ->
                 item(key = "episodes") {
                     EpisodesSection(
                         episodes = episodes,
+                        freeKeys = detail.freeEpisodeKeys,
                         selectedSeason = selectedSeason,
                         onSelectSeason = viewModel::selectSeason,
+                        onEpisodeClick = onTitleClick,
                         modifier = Modifier.detailWidth()
                     )
                 }
@@ -1104,26 +1250,27 @@ private fun TitleDetailContent(
                 }
             }
 
-            if (signedIn || reviews.mine != null || reviews.others.isNotEmpty()) {
-                item(key = "reviews") {
-                    ReviewsSection(
-                        reviews = reviews,
-                        hiddenAuthors = hiddenAuthors,
-                        signedIn = signedIn,
-                        canWrite = signedIn && isOnline,
-                        onWrite = viewModel::openReviewEditor,
-                        onReport = { review ->
-                            if (viewModel.canReportInApp(review)) {
-                                viewModel.startReport(review)
-                            } else {
-                                reportTarget = review
-                            }
-                        },
-                        onHide = viewModel::hideReviewer,
-                        onShow = viewModel::showReviewer,
-                        modifier = Modifier.detailWidth()
-                    )
-                }
+            // Always shown: signed out, "Write a review" opens sign-in (no button while the
+            // first session check runs).
+            item(key = "reviews") {
+                ReviewsSection(
+                    reviews = reviews,
+                    hiddenAuthors = hiddenAuthors,
+                    signedIn = signedIn,
+                    canWrite = signedIn && isOnline,
+                    onWrite = viewModel::openReviewEditor,
+                    onSignIn = onSignInClick?.takeIf { signedOut },
+                    onReport = { review ->
+                        if (viewModel.canReportInApp(review)) {
+                            viewModel.startReport(review)
+                        } else {
+                            reportTarget = review
+                        }
+                    },
+                    onHide = viewModel::hideReviewer,
+                    onShow = viewModel::showReviewer,
+                    modifier = Modifier.detailWidth()
+                )
             }
 
             detail.rec?.takeIf { it.isNotEmpty() }?.let { rec ->
@@ -1150,6 +1297,14 @@ private fun TitleDetailContent(
         }
 
         DetailTopBar(title = detail.nama, showTitle = scrolled, onBack = onBackClick)
+    }
+
+    episodeSheetTile?.let { tile ->
+        EpisodeLinksSheet(
+            tile = tile,
+            onOpen = { row -> openWatchUrl(context, row.watchUrl) },
+            onDismiss = { openEpisodeTile = null }
+        )
     }
 
     editor?.let { state ->
@@ -1203,7 +1358,7 @@ private fun TitleDetailContent(
     reportTarget?.let { review ->
         ReportReviewDialog(
             review = review,
-            onSignIn = onSignInClick?.takeIf { !signedIn }?.let { signIn ->
+            onSignIn = onSignInClick?.takeIf { signedOut }?.let { signIn ->
                 {
                     reportTarget = null
                     signIn()
@@ -1443,6 +1598,11 @@ private fun ShareLinks(shareUrl: String, shareText: String, modifier: Modifier =
 // Actions (vote, seen, watchlist, share list, rating)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Like, Dislike, Seen, Watchlist, Share list and the rating. Signed out ([TagState.requiresSignIn])
+ * the five buttons show, all off, and each opens sign-in ([onSignIn]); the rating needs a vote, so
+ * it is left out.
+ */
 @Composable
 private fun TitleActionBar(
     tagState: TagState,
@@ -1452,9 +1612,11 @@ private fun TitleActionBar(
     onSetStar: (Int) -> Unit,
     onShare: () -> Unit,
     onRetry: () -> Unit,
+    onSignIn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val loadError = tagState.loadError
+    val signIn = tagState.requiresSignIn
     when {
         tagState.isLoading -> Box(
             modifier = modifier.height(112.dp),
@@ -1484,7 +1646,8 @@ private fun TitleActionBar(
                     busy = TagAction.VOTE in tagState.busy,
                     enabled = tagState.canRun(TagAction.VOTE),
                     activeColor = ThumbUpGreen,
-                    onToggle = { onVote("up") },
+                    requiresSignIn = signIn,
+                    onToggle = { if (signIn) onSignIn() else onVote("up") },
                     modifier = toggle
                 )
                 ActionToggle(
@@ -1494,7 +1657,8 @@ private fun TitleActionBar(
                     busy = TagAction.VOTE in tagState.busy,
                     enabled = tagState.canRun(TagAction.VOTE),
                     activeColor = ThumbDownRed,
-                    onToggle = { onVote("down") },
+                    requiresSignIn = signIn,
+                    onToggle = { if (signIn) onSignIn() else onVote("down") },
                     modifier = toggle
                 )
                 ActionToggle(
@@ -1504,7 +1668,8 @@ private fun TitleActionBar(
                     busy = TagAction.SEEN in tagState.busy,
                     enabled = tagState.canRun(TagAction.SEEN),
                     activeColor = MaterialTheme.colorScheme.primary,
-                    onToggle = onToggleSeen,
+                    requiresSignIn = signIn,
+                    onToggle = { if (signIn) onSignIn() else onToggleSeen() },
                     modifier = toggle
                 )
                 ActionToggle(
@@ -1514,7 +1679,8 @@ private fun TitleActionBar(
                     busy = TagAction.WATCHLIST in tagState.busy,
                     enabled = tagState.canRun(TagAction.WATCHLIST),
                     activeColor = Color(0xFFFFA726),
-                    onToggle = onToggleWatchlist,
+                    requiresSignIn = signIn,
+                    onToggle = { if (signIn) onSignIn() else onToggleWatchlist() },
                     modifier = toggle
                 )
                 ActionToggle(
@@ -1524,17 +1690,23 @@ private fun TitleActionBar(
                     busy = TagAction.SHARE in tagState.busy,
                     enabled = tagState.canRun(TagAction.SHARE),
                     activeColor = Color(0xFFBA68C8),
-                    onToggle = onShare,
+                    requiresSignIn = signIn,
+                    onToggle = { if (signIn) onSignIn() else onShare() },
                     modifier = toggle
                 )
             }
-            Spacer(Modifier.height(4.dp))
-            RatingRow(tagState = tagState, onSetStar = onSetStar)
+            if (!signIn) {
+                Spacer(Modifier.height(4.dp))
+                RatingRow(tagState = tagState, onSetStar = onSetStar)
+            }
         }
     }
 }
 
-/** A labelled on/off button: announced as a checkbox with its state; shows progress while saving. */
+/**
+ * A labelled on/off button: announced as a checkbox with its state; shows progress while saving.
+ * Signed out ([requiresSignIn]) it is a button that opens sign-in, announced "Sign in to use".
+ */
 @Composable
 private fun ActionToggle(
     icon: ImageVector,
@@ -1543,18 +1715,25 @@ private fun ActionToggle(
     busy: Boolean,
     enabled: Boolean,
     activeColor: Color,
+    requiresSignIn: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tint = if (checked) activeColor else MaterialTheme.colorScheme.onSurfaceVariant
+    val action = if (requiresSignIn) {
+        Modifier.clickable(enabled = enabled, onClickLabel = "Sign in", role = Role.Button, onClick = onToggle)
+    } else {
+        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = { onToggle() })
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = { onToggle() })
+            .then(action)
             .semantics {
                 stateDescription = when {
+                    requiresSignIn -> "Sign in to use"
                     busy -> "Saving"
                     checked -> "On"
                     else -> "Off"
@@ -1670,8 +1849,10 @@ private fun sortWatchOptions(
 @Composable
 private fun EpisodesSection(
     episodes: List<Episode>,
+    freeKeys: Set<String>?,
     selectedSeason: Int,
     onSelectSeason: (Int) -> Unit,
+    onEpisodeClick: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val seasons = remember(episodes) { episodes.mapNotNull { it.seasonnum }.distinct().sorted() }
@@ -1713,41 +1894,139 @@ private fun EpisodesSection(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(shown) { episode -> EpisodeCard(episode = episode) }
+            items(shown) { episode ->
+                EpisodeCard(
+                    episode = episode,
+                    free = EpisodeWatch.isFree(episode, freeKeys),
+                    onClick = episode.titleId?.let { id -> { onEpisodeClick(id) } }
+                )
+            }
         }
     }
 }
 
+/**
+ * An episode: its still, number and name, and the “FREE” badge when it has a free watch link
+ * (spec F6.6). A tap opens the episode's own title page (cast, where to watch, reviews); an
+ * episode without an id is shown but can't be opened.
+ */
 @Composable
-private fun EpisodeCard(episode: Episode) {
+private fun EpisodeCard(episode: Episode, free: Boolean, onClick: (() -> Unit)?) {
+    val name = episode.name?.takeIf { it.isNotBlank() } ?: episode.nama.orEmpty()
+    val position = "Season ${episode.seasonnum ?: 0}, episode ${episode.episodenum ?: 0}"
+    val description = buildString {
+        append(if (name.isBlank()) position else "$position: $name")
+        if (free) append(", free")
+    }
+    val action = if (onClick != null) {
+        Modifier.clickable(onClickLabel = "Open episode", role = Role.Button, onClick = onClick)
+    } else {
+        Modifier.semantics(mergeDescendants = true) {}
+    }
     Column(
         modifier = Modifier
             .width(200.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .semantics(mergeDescendants = true) {}
+            .then(action)
+            .semantics { contentDescription = description }
     ) {
-        AsyncImage(
-            model = rememberDetailImage(episode.resolvedStillPath),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(112.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-        )
+        Box {
+            AsyncImage(
+                model = rememberDetailImage(episode.resolvedStillPath),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            )
+            // TalkBack hears "free" from the card's description.
+            if (free) FreeBadge(Modifier.align(Alignment.TopStart))
+        }
+        // Read out as the card's description instead.
         Text(
             text = "S${episode.seasonnum ?: 0} E${episode.episodenum ?: 0}",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp)
+            modifier = Modifier
+                .padding(start = 8.dp, end = 8.dp, top = 6.dp)
+                .clearAndSetSemantics {}
         )
         Text(
-            text = episode.name ?: episode.nama ?: "",
+            text = name,
             style = MaterialTheme.typography.bodySmall,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 2.dp)
+            modifier = Modifier
+                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 2.dp)
+                .clearAndSetSemantics {}
+        )
+    }
+}
+
+/**
+ * On an episode page: the series it is part of (poster, name, season and episode), opening the
+ * series' page. Read as one item: "Part of <series>, Season <s>, Episode <e>".
+ */
+@Composable
+private fun SeriesRow(link: SeriesLink, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val position = if (link.season != null && link.episode != null) "Season ${link.season}, Episode ${link.episode}" else null
+    val title = link.name.ifBlank { "View series" }
+    val description = buildString {
+        append(if (link.name.isBlank()) "View series" else "Part of ${link.name}")
+        if (position != null) append(", ").append(position)
+    }
+    Row(
+        modifier = modifier
+            .clickable(onClickLabel = "Open series", role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val poster = link.posterUrl
+        if (poster != null) {
+            AsyncImage(
+                model = rememberDetailImage(poster),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(width = 32.dp, height = 48.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            )
+        } else {
+            Icon(
+                Icons.Outlined.VideoLibrary,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clearAndSetSemantics {}
+            )
+            if (position != null) {
+                Text(
+                    text = position,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.clearAndSetSemantics {}
+                )
+            }
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -1962,6 +2241,10 @@ private fun reviewsOf(detail: TitleDetail, userName: String?, change: OwnReviewC
     return TitleReviews(mine, others.filter { !it.content.isNullOrBlank() })
 }
 
+/**
+ * The reviews, with "Write a review" (or "Edit your review"). Signed out the button opens sign-in
+ * ([onSignIn]); signed in it needs a connection.
+ */
 @Composable
 private fun ReviewsSection(
     reviews: TitleReviews,
@@ -1969,6 +2252,7 @@ private fun ReviewsSection(
     signedIn: Boolean,
     canWrite: Boolean,
     onWrite: () -> Unit,
+    onSignIn: (() -> Unit)?,
     onReport: (Review) -> Unit,
     onHide: (Review) -> Unit,
     onShow: (Review) -> Unit,
@@ -1992,6 +2276,12 @@ private fun ReviewsSection(
                     Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (reviews.mine != null) "Edit your review" else "Write a review")
+                }
+            } else if (onSignIn != null) {
+                FilledTonalButton(onClick = onSignIn) {
+                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Write a review")
                 }
             }
         }
@@ -2017,7 +2307,7 @@ private fun ReviewsSection(
         if (reviews.others.isEmpty()) {
             if (reviews.mine == null) {
                 Text(
-                    text = if (signedIn) "No reviews yet. Be the first to write one." else "No reviews yet.",
+                    text = "No reviews yet. Be the first to write one.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

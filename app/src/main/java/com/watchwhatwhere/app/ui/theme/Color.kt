@@ -75,9 +75,10 @@ object CostBadgeColors {
     val plus = Badge(Color(0xFF7C3AED), Color.White)
     val other = Badge(Color(0xFF6B7280), Color.White)
 
-    fun forCost(viewcost: String?): Badge = when (viewcost) {
-        "free" -> free
-        "sub" -> sub
+    /** The website's badge class (ssrcViewcostBadgeClass): free with ads looks free, subscription looks sub. */
+    fun forCost(viewcost: String?): Badge = when (viewcost?.lowercase(java.util.Locale.ROOT)) {
+        "free", "ads" -> free
+        "sub", "subscription" -> sub
         "rent" -> rent
         "buy" -> buy
         "plus" -> plus

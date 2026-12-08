@@ -18,9 +18,13 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.StarOutline
@@ -35,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -44,14 +49,22 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +85,8 @@ import com.watchwhatwhere.app.ui.theme.LogoTile
 import com.watchwhatwhere.app.ui.theme.ScreenInsets
 import com.watchwhatwhere.app.ui.theme.StarGold
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.text.Normalizer
+import java.util.Locale
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,13 +128,52 @@ data class ProviderPrefsUiState(
     val filteredProviders: List<ProviderWithPref>
         get() = providers
             .filter { it.provider.costKey() == selectedCost }
-            .sortedWith(compareBy<ProviderWithPref> {
-                when (it.status) {
-                    "prio" -> 0
-                    "hide" -> 2
-                    else -> 1
-                }
-            }.thenBy { it.provider.displayName.lowercase() })
+            .sortedWith(ScreenOrder)
+
+    /**
+     * The services matching a search, from every cost group: the groups in the chips' order, each
+     * in the screen's usual order. Empty for a blank [query] (the cost chips apply then).
+     */
+    fun searchResults(query: String): List<ProviderWithPref> {
+        if (!ProviderSearch.isActive(query)) return emptyList()
+        val groupRank = costs.withIndex().associate { (index, cost) -> cost to index }
+        return providers
+            .filter { ProviderSearch.matches(it.provider, query) }
+            .sortedWith(compareBy<ProviderWithPref> { groupRank[it.provider.costKey()] ?: Int.MAX_VALUE }.then(ScreenOrder))
+    }
+
+    private companion object {
+        /** Priority services first, hidden ones last, then by name. */
+        val ScreenOrder: Comparator<ProviderWithPref> = compareBy<ProviderWithPref> {
+            when (it.status) {
+                "prio" -> 0
+                "hide" -> 2
+                else -> 1
+            }
+        }.thenBy { it.provider.displayName.lowercase() }
+    }
+}
+
+/**
+ * The "Search providers" filter (spec F8): a service matches when its name or its source id
+ * contains the query, ignoring case and accents ("Telé" finds "Tele 5", "plex" finds
+ * "plexfree").
+ */
+object ProviderSearch {
+    private val COMBINING_MARKS = Regex("\\p{Mn}+")
+
+    /** A query that filters (anything but spaces). */
+    fun isActive(query: String): Boolean = query.isNotBlank()
+
+    fun matches(provider: Provider, query: String): Boolean {
+        val q = fold(query.trim())
+        if (q.isEmpty()) return true
+        return fold(provider.displayName).contains(q) || fold(provider.source).contains(q)
+    }
+
+    /** Lower case (locale-independent) without accents. */
+    private fun fold(text: String): String =
+        COMBINING_MARKS.replace(Normalizer.normalize(text, Normalizer.Form.NFD), "").lowercase(Locale.ROOT)
 }
 
 @HiltViewModel
@@ -246,6 +300,10 @@ fun ProviderPrefsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    // The search survives rotation and the app being closed by the system.
+    var query by rememberSaveable { mutableStateOf("") }
+    val searching = ProviderSearch.isActive(query)
+    val shown = if (searching) uiState.searchResults(query) else uiState.filteredProviders
 
     LaunchedEffect(viewModel, snackbarHostState) {
         viewModel.message.filterNotNull().collectLatest { text ->
@@ -304,31 +362,50 @@ fun ProviderPrefsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                                 )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    uiState.costs.forEach { cost ->
-                                        FilterChip(
-                                            selected = uiState.selectedCost == cost,
-                                            onClick = { viewModel.selectCost(cost) },
-                                            label = {
-                                                Text(
-                                                    "${CostLabels[cost] ?: cost.replaceFirstChar { it.uppercase() }} (${uiState.costCounts[cost] ?: 0})",
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        )
+                                ProviderSearchField(query = query, onQueryChange = { query = it })
+                                // While searching, every cost group is searched: no cost chips.
+                                if (!searching) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        uiState.costs.forEach { cost ->
+                                            FilterChip(
+                                                selected = uiState.selectedCost == cost,
+                                                onClick = { viewModel.selectCost(cost) },
+                                                label = {
+                                                    Text(
+                                                        "${CostLabels[cost] ?: cost.replaceFirstChar { it.uppercase() }} (${uiState.costCounts[cost] ?: 0})",
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
+                        if (searching && shown.isEmpty()) {
+                            item(key = "no_match", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
+                                Text(
+                                    text = "No providers match your search.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 32.dp)
+                                        .semantics { liveRegion = LiveRegionMode.Polite }
+                                )
+                            }
+                        }
+
                         items(
-                            uiState.filteredProviders,
+                            shown,
                             key = { it.provider.source },
                             contentType = { "provider" }
                         ) { item ->
@@ -344,6 +421,37 @@ fun ProviderPrefsScreen(
             }
         }
     }
+}
+
+/**
+ * "Search providers": a single-line field with a search icon; the keyboard's Search key closes
+ * the keyboard, and "Clear search" empties it.
+ */
+@Composable
+private fun ProviderSearchField(query: String, onQueryChange: (String) -> Unit) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        singleLine = true,
+        placeholder = { Text("Search providers") },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = if (query.isNotEmpty()) {
+            {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+                }
+            }
+        } else {
+            null
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .semantics { contentDescription = "Search providers" }
+    )
 }
 
 @Composable

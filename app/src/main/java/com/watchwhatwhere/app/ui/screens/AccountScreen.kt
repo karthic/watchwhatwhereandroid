@@ -22,6 +22,9 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,8 +61,9 @@ import com.watchwhatwhere.app.R
 import com.watchwhatwhere.app.data.model.UserInfo
 
 /**
- * Account: who is signed in, streaming-service preferences, sign out, and account deletion
- * (Google Play requires an in-app way to request it; it opens the site's Request Deletion page).
+ * Account: who is signed in, Edit profile and the public profile, streaming-service
+ * preferences, the legal pages and About & Legal, sign out, and account deletion (Google Play
+ * requires an in-app way to request it; it opens the site's Request Deletion page).
  * While [signingOut], Sign out shows progress and takes no more taps.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,7 +77,12 @@ fun AccountScreen(
     onRequestDeletion: () -> Unit,
     onHelp: () -> Unit,
     onPrivacy: () -> Unit,
-    onTerms: () -> Unit
+    onTerms: () -> Unit,
+    onAbout: () -> Unit,
+    /** Opens Edit profile (name, photo, list privacy and emails, spec F12). */
+    onEditProfile: () -> Unit,
+    /** Opens the user's own public profile; null when the site hasn't sent the account's hash. */
+    onPublicProfile: (() -> Unit)?
 ) {
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -144,10 +153,15 @@ fun AccountScreen(
                 }
                 Spacer(Modifier.height(24.dp))
 
+                AccountRow(Icons.Outlined.Edit, "Edit profile", "Name, photo, list privacy and emails", onClick = onEditProfile)
+                if (onPublicProfile != null) {
+                    AccountRow(Icons.Outlined.Person, "Your public profile", "What others see", onClick = onPublicProfile)
+                }
                 AccountRow(Icons.Filled.Tv, "Streaming services", "Choose the services you use", onClick = onProviderPrefsClick)
                 AccountRow(Icons.AutoMirrored.Filled.Help, "Help and contact", null, external = true, onClick = onHelp)
                 AccountRow(Icons.Filled.Policy, "Privacy policy", null, external = true, onClick = onPrivacy)
                 AccountRow(Icons.Filled.Description, "Terms of service", null, external = true, onClick = onTerms)
+                AccountRow(Icons.Outlined.Info, "About & Legal", null, onClick = onAbout)
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 AccountRow(
                     Icons.AutoMirrored.Filled.Logout,

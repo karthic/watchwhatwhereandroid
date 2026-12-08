@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -129,8 +131,11 @@ fun getErrorMessage(error: Throwable?): String = error?.userMessage() ?: "Someth
 
 /**
  * A list with nothing in it (not an error): an icon, a title, an optional line of explanation
- * and an optional action. Scrolls when the screen is short.
+ * and up to two actions ([actionLabel] first, then [secondaryActionLabel]; side by side, or one
+ * under the other when they don't fit, e.g. at a large font size). [actionsEnabled] false greys
+ * the actions out (offline, for actions that change data). Scrolls when the screen is short.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EmptyState(
     icon: ImageVector,
@@ -138,8 +143,15 @@ fun EmptyState(
     modifier: Modifier = Modifier,
     message: String? = null,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
+    onAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    actionsEnabled: Boolean = true
 ) {
+    val actions = listOfNotNull(
+        if (actionLabel != null && onAction != null) actionLabel to onAction else null,
+        if (secondaryActionLabel != null && onSecondaryAction != null) secondaryActionLabel to onSecondaryAction else null
+    )
     CenteredScrollColumn(modifier) {
         Icon(
             imageVector = icon,
@@ -167,9 +179,16 @@ fun EmptyState(
                 modifier = Modifier.widthIn(max = 480.dp)
             )
         }
-        if (actionLabel != null && onAction != null) {
+        if (actions.isNotEmpty()) {
             Spacer(Modifier.height(16.dp))
-            OutlinedButton(onClick = onAction) { Text(actionLabel) }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                actions.forEach { (label, action) ->
+                    OutlinedButton(onClick = action, enabled = actionsEnabled) { Text(label) }
+                }
+            }
         }
     }
 }

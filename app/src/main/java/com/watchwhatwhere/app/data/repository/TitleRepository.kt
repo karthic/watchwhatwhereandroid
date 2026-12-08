@@ -4,7 +4,10 @@ import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
 import com.watchwhatwhere.app.data.cache.ResponseCache
 import com.watchwhatwhere.app.data.model.ArtistDetail
 import com.watchwhatwhere.app.data.model.ArtistSearchResult
+import com.watchwhatwhere.app.data.model.EpisodeWatch
 import com.watchwhatwhere.app.data.model.HomeResponse
+import com.watchwhatwhere.app.data.model.PageInfo
+import com.watchwhatwhere.app.data.model.PageInfoJson
 import com.watchwhatwhere.app.data.model.Provider
 import com.watchwhatwhere.app.data.model.SearchResult
 import com.watchwhatwhere.app.data.model.TitleDetail
@@ -72,6 +75,7 @@ class TitleRepository @Inject constructor(
     private val json: Json,
     private val adultFilter: AdultFilter,
     private val configRepository: MobileConfigRepository,
+    private val sessionProbe: SessionProbe,
     @ApplicationScope private val appScope: CoroutineScope
 ) {
     private val loader = CachedLoader(cache)
@@ -193,6 +197,29 @@ class TitleRepository @Inject constructor(
         }
     }
 
+    // ── Info headers of provider and company pages (spec F9) ──────────────
+
+    /**
+     * A streaming service's info header (/jsonc/prov/<source>/info), saved like its titles: the
+     * saved copy first, then the fresh one. Null (no info, not an error) for {}, a missing file
+     * or an info without its source; a failure shows as [Resource.Failed] (the page goes on
+     * without a header).
+     */
+    fun providerInfo(source: String): Flow<Resource<PageInfo?>> = loader.load(
+        key = "provinfo_$source",
+        fetch = { api.getProviderInfo(source) },
+        parse = { Parsed.Ok(PageInfoJson.provider(SiteJson.parse(it))) },
+        notFound = Parsed.Ok(null)
+    )
+
+    /** A production company's info header (/jsonc/prod/<id>/info), as [providerInfo]. */
+    fun prodCompanyInfo(companyId: Long): Flow<Resource<PageInfo?>> = loader.load(
+        key = "prodinfo_$companyId",
+        fetch = { api.getProdCompanyInfo(companyId) },
+        parse = { Parsed.Ok(PageInfoJson.company(SiteJson.parse(it))) },
+        notFound = Parsed.Ok(null)
+    )
+
     // ── Search ──────────────────────────────────────────────────────────────
 
     /** Search titles and artists (GET /jsonc/search?q=). */
@@ -264,23 +291,34 @@ class TitleRepository @Inject constructor(
 
     /** Set a streaming-service preference ("prio" or "hide"); fails with the site's message when refused. */
     suspend fun setProviderPref(source: String, status: String): Result<Unit> = changingPrefs {
-        SiteJson.actionReply(
-            api.postAction(mapOf("func" to "provpref", "do" to "put", "source" to source, "status" to status)).string()
-        )
+        signedInAction(mapOf("func" to "provpref", "do" to "put", "source" to source, "status" to status))
     }
 
     /** Reset a streaming-service preference to the default. */
     suspend fun deleteProviderPref(source: String): Result<Unit> = changingPrefs {
-        SiteJson.actionReply(api.postAction(mapOf("func" to "provpref", "do" to "del", "source" to source)).string())
+        signedInAction(mapOf("func" to "provpref", "do" to "del", "source" to source))
     }
 
     /** The user's preferences: source -> "prio" | "hide" (empty when none). Never saved on the phone. */
     suspend fun getProviderPrefs(): Result<Map<String, String>> = resultOf {
-        val root = SiteJson.actionReply(api.postAction(mapOf("func" to "provpref", "do" to "get")).string())
+        val root = signedInAction(mapOf("func" to "provpref", "do" to "get"))
         SiteJson.stringMap((root as? JsonObject)?.get("prefs"))
     }
 
     // ── internals ──────────────────────────────────────────────────────────
+
+    /**
+     * A signed-in-only getdata.php POST: the site's refusal is thrown with its message, and an
+     * empty reply is confirmed with a session check first ([SessionProbe]).
+     */
+    private suspend fun signedInAction(fields: Map<String, String>): JsonElement {
+        val body = api.postAction(fields).string()
+        return try {
+            SiteJson.actionReply(body)
+        } catch (e: NotSignedInException) {
+            throw sessionProbe.confirmNoSession()
+        }
+    }
 
     private fun titleKey(titleId: Long) = "title_$titleId"
 
@@ -306,7 +344,9 @@ class TitleRepository @Inject constructor(
         val adult = adultFilter.isAdult(detail)
         adultFilter.recordDetail(titleId, adult)
         return if (adult || adultFilter.isBlocked(titleId)) Parsed.Gone(NotAvailableReason.ADULT)
-        else Parsed.Ok(adultFilter.clean(detail))
+        // Watch episodes from the episodes left after the filter (spec §1.8), worked out here,
+        // off the main thread (a daily soap lists thousands of episodes).
+        else Parsed.Ok(EpisodeWatch.prepared(adultFilter.clean(detail)))
     }
 
     /** A title or artist body: the site's {"error":true} means hidden or removed. */

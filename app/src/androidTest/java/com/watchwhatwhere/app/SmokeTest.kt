@@ -2,6 +2,7 @@ package com.watchwhatwhere.app
 
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -27,6 +28,7 @@ import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.watchwhatwhere.app.ui.TestTags
 import org.junit.After
+import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -202,6 +204,11 @@ class SmokeTest {
     @Test
     fun t5_signInTabShowsFourProviders() {
         waitForHome()
+        // Signed out, the bar is Home, Providers and Sign in; while Watch Rooms is hidden
+        // (Features.watchRooms) it has no Rooms tab.
+        assertTrue("The bottom bar has no Home tab", tabExists("Home"))
+        assertTrue("The bottom bar has no Sign in tab", tabExists("Sign in"))
+        if (!Features.watchRooms) assertFalse("Watch Rooms is hidden but has a tab", tabExists("Rooms"))
         clickTab("Sign in")
         waitFor("the sign-in screen") { exists(TestTags.LOGIN_SCREEN) }
         for (provider in listOf("google", "microsoft", "facebook", "discord")) {
@@ -209,6 +216,24 @@ class SmokeTest {
         }
         settle()
         shot("11-sign-in")
+    }
+
+    /**
+     * The Rooms tab loads its list (or says there are none). It never opens a room: that would
+     * put a guest into a live room (spec §1.11).
+     */
+    @Test
+    fun t5b_roomsTabShowsTheRooms() {
+        assumeTrue("Watch Rooms is hidden (Features.watchRooms)", Features.watchRooms)
+        waitForHome()
+        clickTab("Rooms")
+        waitFor("the Rooms list") {
+            exists(TestTags.ROOMS_SCREEN) &&
+                (count(TestTags.ROOM_CARD) > 0 || textExists("No rooms yet") || exists(TestTags.ERROR_RETRY))
+        }
+        settle()
+        shot("11b-rooms")
+        assertFalse("The Rooms list shows an error", exists(TestTags.ERROR_RETRY))
     }
 
     @Test
@@ -298,6 +323,11 @@ class SmokeTest {
     private fun clickTab(label: String) {
         compose.onNode(hasText(label) and hasClickAction()).performClick()
     }
+
+    /** Whether the bottom bar has a tab labelled [label] (a node with the Tab role and that text). */
+    private fun tabExists(label: String) =
+        compose.onAllNodes(hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .fetchSemanticsNodes().isNotEmpty()
 
     private fun offlineBannerShown() = textExists("You're offline")
 

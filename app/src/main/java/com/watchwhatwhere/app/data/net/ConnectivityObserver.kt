@@ -17,6 +17,11 @@ import com.watchwhatwhere.app.di.ApplicationScope
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Whether the phone is online ([ConnectivityObserver]; a fixed value in unit tests). */
+interface NetworkStatus {
+    val isOnline: StateFlow<Boolean>
+}
+
 /**
  * Whether the phone has a working internet connection, from system network callbacks (no
  * polling). "Working" means Android validated it, so a captive-portal Wi-Fi counts as offline.
@@ -25,10 +30,10 @@ import javax.inject.Singleton
 class ConnectivityObserver @Inject constructor(
     @ApplicationContext context: Context,
     @ApplicationScope scope: CoroutineScope
-) {
+) : NetworkStatus {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
 
-    val isOnline: StateFlow<Boolean> = callbackFlow {
+    override val isOnline: StateFlow<Boolean> = callbackFlow {
         val validated = mutableSetOf<Network>()
         fun publish() { trySend(validated.isNotEmpty()) }
         val callback = object : ConnectivityManager.NetworkCallback() {

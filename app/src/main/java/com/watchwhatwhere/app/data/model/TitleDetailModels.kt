@@ -2,6 +2,8 @@ package com.watchwhatwhere.app.data.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import kotlinx.serialization.json.JsonElement
 import okio.ByteString.Companion.encodeUtf8
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -29,7 +31,29 @@ data class TitleDetail(
     @SerialName("reviews_site")
     val reviewsSite: List<Review>? = null,
     val reviewcount: Int? = null,
-    val watchurls: List<WatchUrl>? = null
+    val watchurls: List<WatchUrl>? = null,
+    /**
+     * On an episode page (typa tvEpisode): its series {id, nama, typa, poster_path_small, ...};
+     * {} on other titles. Kept as JSON so an unexpected shape never breaks the page: read it
+     * with [EpisodeLinks.seriesOf].
+     */
+    val maintitle: JsonElement? = null,
+    /** On an episode page: {id, titleid, episodeid, seasonnum, episodenum}; {} on other titles. */
+    val episodeinfo: JsonElement? = null,
+    /**
+     * On a series page: each episode's watch links, [{episodeid, id, source, viewcost, logo,
+     * provider}] (missing or [] on most titles). Kept as JSON: read with [EpisodeWatch].
+     */
+    val episodewatch: JsonElement? = null,
+    /** The “Watch episodes” section, worked out once when the page is read ([EpisodeWatch.prepared]); not in the JSON. */
+    @Transient
+    val watchEpisodes: EpisodeWatchModel? = null,
+    /**
+     * Episode keys with a free watch link ([EpisodeWatch.freeEpisodeKeys]), or null when the page
+     * has no episodewatch list; not in the JSON.
+     */
+    @Transient
+    val freeEpisodeKeys: Set<String>? = null
 )
 
 @Serializable
@@ -102,7 +126,9 @@ data class Episode(
     val stillPathSmall: String? = null,
     @SerialName("still_path")
     val stillPath: String? = null,
-    val episodeinfo: EpisodeInfo? = null
+    val episodeinfo: EpisodeInfo? = null,
+    /** The costs of the episode's watch links as an older title file lists them (rarely on the episode itself). */
+    val wu: JsonElement? = null
 ) {
     val displayName: String
         get() = "S${seasonnum ?: 0}E${episodenum ?: 0} - ${name ?: nama ?: "Episode"}"
@@ -110,6 +136,13 @@ data class Episode(
     // Get still image from episodeinfo if not directly available (always the small copy)
     val resolvedStillPath: String?
         get() = ImageUrls.small(stillPathSmall, stillPath) ?: ImageUrls.small(episodeinfo?.stillPathSmall)
+
+    /**
+     * The episode's own title page: episodeid, else id, else episodeinfo.id (the website's order,
+     * js/components/mediaCard.js); null when it has none (shown, but not openable).
+     */
+    val titleId: Long?
+        get() = listOf(episodeid, id, episodeinfo?.id).firstOrNull { it != null && it > 0 }
 }
 
 @Serializable
@@ -119,7 +152,11 @@ data class EpisodeInfo(
     @SerialName("still_path_small")
     val stillPathSmall: String? = null,
     @SerialName("poster_path_small")
-    val posterPathSmall: String? = null
+    val posterPathSmall: String? = null,
+    /** The episode's year (a string or a number); orders a Watch episodes tile ([EpisodeWatch]). */
+    val startYear: JsonElement? = null,
+    /** The costs of the episode's watch links (["free","plus"]): its card's FREE badge without an episodewatch list. */
+    val wu: JsonElement? = null
 )
 
 @Serializable

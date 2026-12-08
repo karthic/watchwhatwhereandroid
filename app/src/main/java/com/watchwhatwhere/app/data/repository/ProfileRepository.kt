@@ -19,6 +19,7 @@ import com.watchwhatwhere.app.data.model.UserListItem
 import com.watchwhatwhere.app.data.model.UserListItemsResponse
 import com.watchwhatwhere.app.data.model.UserListsResponse
 import com.watchwhatwhere.app.di.SignOutHook
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -84,14 +86,18 @@ data class ProfileChanges(val tags: Int = 0, val reviews: Int = 0, val lists: In
  * cleared on sign-out through [SignOutHook]) and never logged.
  *
  * Every action reads the site's reply: a refusal (HTTP 200 {"success":false,"error":"..."}, for
- * example the 10-list cap) is a failure carrying the site's message ([ServerMessageException]),
- * and an empty reply (signed out on the site) is a [NotSignedInException].
+ * example the 10-list cap) is a failure carrying the site's message ([ServerMessageException]).
+ * An empty reply (the site's "nobody is signed in") is confirmed with a session check first
+ * ([SessionProbe]): [NotSignedInException] when the session really ended, else
+ * [ActionUnavailableException] (or the check's network error).
  */
 @Singleton
 class ProfileRepository @Inject constructor(
     private val api: WatchWhatWhereApi,
     private val json: Json,
     private val adultFilter: AdultFilter,
+    // Lazy: the session prober (AuthRepository) runs this repository's sign-out hook.
+    private val sessionProbe: Lazy<SessionProbe>,
     @ApplicationContext private val context: Context
 ) : SignOutHook {
     companion object {
@@ -175,14 +181,17 @@ class ProfileRepository @Inject constructor(
         }
     }
 
-    /** The titles of one list (adult titles left out). */
-    suspend fun getListItems(listId: String): Result<List<UserListItem>> = resultOf {
+    /**
+     * The titles of one list: [ListItems.items] to show (adult titles left out) and
+     * [ListItems.order], every title id the site sent, in the list's order.
+     */
+    suspend fun getListItems(listId: String): Result<ListItems> = resultOf {
         val items = when (val root = action("func" to "userlist", "do" to "get", "dowhat" to "getitems", "listid" to listId)) {
             is JsonObject -> json.decodeFromJsonElement(UserListItemsResponse.serializer(), root).items
             else -> emptyList()
         }
         adultFilter.ensureLoaded()
-        adultFilter.filter(items) { it.id }
+        ListItems(items = adultFilter.filter(items) { it.id }, order = items.map { it.id }.distinct())
     }
 
     /**
@@ -208,9 +217,49 @@ class ProfileRepository @Inject constructor(
         action("func" to "userlist", "do" to "del", "dowhat" to "delitem", "listid" to listId, "titleid" to titleId)
     }
 
-    /** Add a title to one of the user's lists (fails with "List not found" for a list that isn't theirs). */
+    /**
+     * Add a title to one of the user's lists (fails with "List not found" for a list that isn't
+     * theirs). The site gives it no place in the list's order: Undo of a removal sends
+     * [reorderList] next to put it back where it was.
+     */
     suspend fun addToList(listId: String, titleId: String): Result<Unit> = changing(ProfileChange.LISTS) {
         action("func" to "userlist", "do" to "put", "dowhat" to "additem", "listid" to listId, "titleid" to titleId)
+    }
+
+    /**
+     * Put a list's titles in [order] (title ids; position = index). Ids the list doesn't hold are
+     * ignored by the site; an empty order is refused there ("Invalid order"), so it isn't sent.
+     */
+    suspend fun reorderList(listId: String, order: List<Long>): Result<Unit> = changing(ProfileChange.LISTS) {
+        require(order.isNotEmpty()) { "Nothing to reorder." }
+        action("func" to "userlist", "do" to "put", "dowhat" to "reorderlist", "listid" to listId, "order" to ListOrder.json(order))
+    }
+
+    /**
+     * Change who can see the list [listId]: [ListPrivacy.PRIVATE], [ListPrivacy.LINK] or
+     * [ListPrivacy.PUBLIC]. Only those three are sent (the site would store anything else as
+     * public).
+     */
+    suspend fun updatePrivacy(listId: String, privacy: String): Result<Unit> = changing(ProfileChange.LISTS) {
+        require(privacy in ListPrivacy.VALUES) { "Unknown privacy." }
+        action("func" to "userlist", "do" to "put", "dowhat" to "updateprivacy", "listid" to listId, "privacy" to privacy)
+    }
+
+    /** Remove every title from the list [listId] (the list itself stays). */
+    suspend fun clearList(listId: String): Result<Unit> = changing(ProfileChange.LISTS) {
+        action("func" to "userlist", "do" to "del", "dowhat" to "emptylist", "listid" to listId)
+    }
+
+    /**
+     * Copy titles into the list [listId] from [source]: [ListCopy.WATCHLIST], [ListCopy.SEEN] or
+     * another list's hash ([ListCopy.parseLink]; never a whole link, see there). Returns how many
+     * titles were added (the ones the list already had don't count). Fails with the site's text:
+     * "List not found", "Invalid list URL", "List not found or is private".
+     */
+    suspend fun copyItems(listId: String, source: String): Result<Int> = changing(ProfileChange.LISTS) {
+        ListCopy.countOf(
+            action("func" to "userlist", "do" to "put", "dowhat" to "copyitems", "listid" to listId, "source" to source)
+        )
     }
 
     // ─────────────────────────────────────────────
@@ -247,6 +296,46 @@ class ProfileRepository @Inject constructor(
     }
 
     // ─────────────────────────────────────────────
+    // Profile settings (Edit profile, spec F12)
+    // ─────────────────────────────────────────────
+
+    /** The account's name, email, photo, list privacy and email opt-in (getprofile). */
+    suspend fun getProfileSettings(): Result<ProfileSettings> = resultOf {
+        profileSettings(ProfileSettingsJson.GET_FIELDS)
+    }
+
+    /**
+     * Save every field of [form], and the new photo when one was picked ([photoBase64], the JPEG
+     * as Base64), in one updateprofile. Returns the profile as the site now has it. A refusal is
+     * a [ServerMessageException] with all of the site's reasons joined by ", " (the site saves
+     * field by field, so it may have kept some; the next Save sends them all again).
+     */
+    suspend fun updateProfile(form: ProfileForm, photoBase64: String?): Result<ProfileSettings> = resultOf {
+        profileSettings(ProfileSettingsJson.updateFields(form, photoBase64))
+    }
+
+    /**
+     * The welcome step of a new account (spec F12.5): the name, the email opt-in and the photo
+     * when one was picked, in one updateprofile ([ProfileSettingsJson.welcomeFields]).
+     */
+    suspend fun saveWelcome(name: String, emailOptIn: Boolean, photoBase64: String?): Result<ProfileSettings> = resultOf {
+        profileSettings(ProfileSettingsJson.welcomeFields(name, emailOptIn, photoBase64))
+    }
+
+    /** POST a profile request and read the profile it answers with ([ProfileSettingsJson.settings]). */
+    private suspend fun profileSettings(fields: Map<String, String>): ProfileSettings {
+        val body = api.postAction(fields).string()
+        return try {
+            ProfileSettingsJson.settings(body)
+        } catch (e: ServerMessageException) {
+            Log.w(TAG, "profile/${fields["dowhat"]} refused")
+            throw e
+        } catch (_: NotSignedInException) {
+            throw sessionProbe.get().confirmNoSession()
+        }
+    }
+
+    // ─────────────────────────────────────────────
     // Tagging (vote, list, seen, star, share)
     // ─────────────────────────────────────────────
 
@@ -277,13 +366,15 @@ class ProfileRepository @Inject constructor(
     // Reviews
     // ─────────────────────────────────────────────
 
-    /** The user's own review of a title, or null. */
+    /**
+     * The user's own review of a title, or null. Without one the site sends the JSON string "[]"
+     * (null, [] and {} count the same); an empty reply is the site's "nobody is signed in",
+     * confirmed with a session check like every signed-in call ([SessionProbe]).
+     */
     suspend fun getUserReview(titleId: String): Result<String?> = resultOf {
-        val body = post("func" to "review", "do" to "get", "titleid" to titleId)
-        if (body.isBlank() || body.trim() in setOf("null", "[]", "{}")) {
-            null
-        } else {
-            ((SiteJson.actionReply(body) as? JsonObject)?.get("content") as? JsonPrimitive)?.contentOrNull
+        when (val root = action("func" to "review", "do" to "get", "titleid" to titleId)) {
+            is JsonObject -> (root["content"] as? JsonPrimitive)?.contentOrNull
+            else -> null
         }
     }
 
@@ -297,9 +388,10 @@ class ProfileRepository @Inject constructor(
 
     /**
      * Report someone's review to the WatchWhatWhere team (func=report). Fails with the site's
-     * message when it refuses (e.g. the daily limit of 20 reports), with [NotSignedInException]
-     * when the site answers nothing (signed out), and with [IllegalArgumentException] for a
-     * review the site couldn't identify ([ReviewReports.canSend]: check it first).
+     * message when it refuses (e.g. the daily limit of 20 reports); when the site answers nothing,
+     * with [NotSignedInException] if the session ended, else [ActionUnavailableException] (the
+     * site isn't taking reports right now); and with [IllegalArgumentException] for a review the
+     * site couldn't identify ([ReviewReports.canSend]: check it first).
      */
     suspend fun reportReview(titleId: Long, review: Review, reason: ReviewReportReason): Result<Unit> = resultOf {
         val fields = ReviewReports.fields(titleId, review, reason)
@@ -328,19 +420,25 @@ class ProfileRepository @Inject constructor(
     // internals
     // ─────────────────────────────────────────────
 
-    private suspend fun post(vararg fields: Pair<String, String>): String = api.postAction(mapOf(*fields)).string()
-
     /** [resultOf] for a change to the user's data: counts it in [changes] when the site accepted it. */
     private inline fun <T> changing(kind: ProfileChange, block: () -> T): Result<T> =
         resultOf(block).onSuccess { _changes.update { it + kind } }
 
     private suspend fun action(vararg fields: Pair<String, String>) = actionFields(mapOf(*fields))
 
-    /** POST and check the reply (throws the site's refusal). The body is never logged: it is personal. */
-    private suspend fun actionFields(fields: Map<String, String>) = try {
-        SiteJson.actionReply(api.postAction(fields).string())
-    } catch (e: ServerMessageException) {
-        Log.w(TAG, "${fields["func"]}/${fields["do"]} refused")
-        throw e
+    /**
+     * POST and check the reply (throws the site's refusal; an empty reply is confirmed with a
+     * session check, see [SessionProbe]). The body is never logged: it is personal.
+     */
+    private suspend fun actionFields(fields: Map<String, String>): JsonElement {
+        val body = api.postAction(fields).string()
+        return try {
+            SiteJson.actionReply(body)
+        } catch (e: ServerMessageException) {
+            Log.w(TAG, "${fields["func"]}/${fields["do"]} refused")
+            throw e
+        } catch (e: NotSignedInException) {
+            throw sessionProbe.get().confirmNoSession()
+        }
     }
 }

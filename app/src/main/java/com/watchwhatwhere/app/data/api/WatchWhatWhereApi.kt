@@ -116,6 +116,15 @@ interface WatchWhatWhereApi {
         @Path("offset") offset: Int
     ): Response<ResponseBody>
 
+    /**
+     * A production company's info header (spec F9): {id, nama, logo_path, logo_path_small,
+     * origin_country, homepage, description}; {} when the site has none.
+     */
+    @GET("jsonc/prod/{companyId}/info")
+    suspend fun getProdCompanyInfo(
+        @Path("companyId") companyId: Long
+    ): Response<ResponseBody>
+
     /** A title page; HTTP 200 {"error":true,"a":1} when it is hidden or doesn't exist. */
     @GET("jsonc/title/{titleId}")
     suspend fun getTitleDetail(
@@ -148,14 +157,40 @@ interface WatchWhatWhereApi {
     // ─────────────────────────────────────────────
 
     /**
-     * Generic POST action for profile, tag, review, report, userlist, viewlist, provpref endpoints.
-     * All share the same getdata.php endpoint but with different func/do/dowhat params.
-     * Read the reply with SiteJson.actionReply (refusals are HTTP 200 {"success":false,...}).
+     * Generic POST action for profile, tag, review, report, userlist and provpref (read the reply
+     * with SiteJson.actionReply: refusals are HTTP 200 {"success":false,...}), and for the public
+     * viewlist and viewuserlist (read with PublicListsJson). All share the same getdata.php
+     * endpoint with different func/do/dowhat params.
      */
     @FormUrlEncoded
     @POST("inputs/getdata.php")
     suspend fun postAction(
         @FieldMap fields: Map<String, String>
+    ): ResponseBody
+
+    // ─────────────────────────────────────────────
+    // Other people's lists (no sign-in needed; read with PublicListsJson)
+    // ─────────────────────────────────────────────
+
+    /**
+     * Community Lists: page [page] (from 1, 30 lists a page) of the public lists with at least
+     * one title, most recently changed first. The site doesn't check CSRF here; the header goes
+     * with every POST anyway (CsrfInterceptor).
+     */
+    @FormUrlEncoded
+    @POST("inputs/getpubliclists.php")
+    suspend fun getPublicLists(
+        @Field("page") page: Int
+    ): ResponseBody
+
+    /**
+     * A member's public profile by their user [hash]: name, photo, public lists, and whether
+     * their watch and seen lists are public. No CSRF check on the site either.
+     */
+    @FormUrlEncoded
+    @POST("inputs/getpublicprofile.php")
+    suspend fun getPublicProfile(
+        @Field("hash") hash: String
     ): ResponseBody
 
     // ─────────────────────────────────────────────
@@ -184,6 +219,29 @@ interface WatchWhatWhereApi {
     suspend fun getProviderTitlesWithOffset(
         @Path("source") source: String,
         @Path("genre") genre: String,
+        @Path("offset") offset: Int
+    ): Response<ResponseBody>
+
+    /**
+     * A streaming service's info header (spec F9): {source, nama, logo, homepage, description};
+     * {} when the site has none.
+     */
+    @GET("jsonc/prov/{source}/info")
+    suspend fun getProviderInfo(
+        @Path("source") source: String
+    ): Response<ResponseBody>
+
+    // ─────────────────────────────────────────────
+    // Unmatched titles (GET /jsonc/unmatched/{offset}, static files)
+    // ─────────────────────────────────────────────
+
+    /**
+     * Watch links not matched to a title yet (spec F13), from [offset] (0, 100, 200...): a JSON
+     * array of up to 100 {title, releasedate, source, pageurl, actors, description, imageurl,
+     * viewcost}; HTTP 404 past the end.
+     */
+    @GET("jsonc/unmatched/{offset}")
+    suspend fun getUnmatched(
         @Path("offset") offset: Int
     ): Response<ResponseBody>
 }

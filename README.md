@@ -44,24 +44,50 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 ### 🔍 Discover & Search
 - **Curated Home Feed** — Browse trending and categorized content carousels updated regularly.
 - **Global Search** — Find any movie, show, or mini-series instantly with results grouped by type.
-- **Browsable Categories** — Filter by genre with infinite scroll through tens of thousands of titles.
+- **Browsable Categories** — Filter by genre with infinite scroll through tens of thousands of titles (Trending has no genre lists on the site, so it offers no genre filter).
+- **Providers** — Browse every streaming service and the titles it carries; services you hid in your preferences stay listed, dimmed, at the end. A service's page starts with its logo, website and description, as on the website.
+- **Production Companies** — Open a company from a title page to see its other titles, under the company's logo, country, website and description.
+- **Unmatched Titles** — Watch links the site hasn't matched to a title yet (from Home), with the provider's poster, cost and description, and a button that opens the title on the provider's site or app.
 
 ### 📺 Streaming Availability
 - **Where-to-Watch Links** — See every streaming provider carrying a title, complete with provider logos and direct links.
 - **Smart Sorting** — Watch options are grouped and prioritized: **Free → Subscription → Rent → Buy**, so you always see the best deal first.
+- **Watch Episodes** — On a series page, the services that have single episodes, in the same cost order and your provider preferences; tap a service to see its episodes and open one.
 
 ### 🎥 Rich Detail Pages
 - **Full Metadata** — Ratings (visual 5-star display), runtime, genres, budget, revenue, release dates, and status.
 - **Trailers** — Open trailers in the YouTube app (or browser) from any title page.
 - **Cast & Crew** — Browse artist profiles with bios, filmography, and cross-navigation.
-- **TV Series** — Season selectors, episode lists with thumbnails, and per-episode details.
+- **TV Series** — Season selectors and episode lists with thumbnails (marked FREE when the episode is free to watch); tap an episode to open its own page (cast, where to watch, reviews). An episode page links back to its series (“Part of True Justice, Season 2, Episode 4”).
 - **Recommendations** — Discover similar and recommended titles from every detail page.
+- **Share** — Send a title's link with the system share sheet.
+
+### ⭐ Ratings, Reviews & Lists
+- **Your Tags** — Like or dislike a title, rate it with stars, add it to your watchlist, mark it as seen, or put it in your share list. Signed out, the buttons are there too and open sign-in (you come back to the same title).
+- **Reviews** — Write, edit and delete your own review of a title; report someone else's review, or hide a reviewer's reviews on this phone.
+- **My Lists** — Your Watchlist, Seen, Rated and Reviews tabs, plus your custom lists: create them, choose who can see each one (private, anyone with the link, or public), share a list's link with the system share sheet, rename, copy titles in (from your watchlist, your seen list or another list's link), reorder them (drag, or Move to top/up/down/bottom, also as TalkBack actions), empty and delete them, star one as your share list, and remove a title with a long press (or TalkBack's “Remove from list” action), with Undo (if Undo can't reach the site, it says so and the list shows what the site has). Your watchlist and seen list can be shared as links too, when they are public. Changes need a connection: offline, those buttons are greyed out.
+- **Community Lists & Public Profiles** — Browse the lists members made public (from Home or the Lists tab), open any list page with what its owner liked, watches, has seen or reviewed, see a member's public profile with their public watch list, seen list and shared lists, and copy a list's titles into one of your own. Your own public profile is a tap away in Account. Nothing of other people's is stored on the phone, and adult titles are never shown.
+- **Stays in Sync** — Changes made on one screen show on the others, and the lists keep their place when they reload.
+
+### 🎬 Watch Rooms (built, hidden for now)
+> Switched off in [`Features.kt`](app/src/main/java/com/watchwhatwhere/app/Features.kt) until it has been tried on a
+> real phone: it is the only part of the app that plays YouTube inside the app (trailers open in YouTube). Switched
+> off, the app has no Rooms tab and About & Legal has no YouTube section. What follows is what it does when switched on.
+
+- **Rooms Tab** — Watch YouTube videos together with synced playback, a shared queue and live chat, like the website's Watch Rooms. The list shows your favorite rooms, the rooms you own, moderate or host, and the public rooms, with how many people are in each right now. Join a room from its card or from a pasted room link or code.
+- **Guests Welcome** — Signed out, you can watch any public room; signing in from the room (to chat or for a private room) brings you back into it.
+- **Create & Run a Room** — Create public or password-protected private rooms and choose who controls playback (anyone, anyone can host, or approved hosts only). Owners change the settings or delete the room; owners and moderators make someone the active host, approve hosts, add moderators, mute, kick and ban, with a Members panel that pages through everyone who ever joined.
+- **Synced Player** — YouTube's own player follows the room's host; pause or seek yourself and a “Sync” chip brings you back. The queue takes video and playlist links (up to 500 videos). The player stays at least 200 × 200 dp (YouTube's rule), works in portrait and landscape (with “Hide chat” for a bigger player), pauses in the background and leaves the room after 30 seconds there. Connection drops reconnect by themselves.
+- **Chat Safety** — Chat and whispers with a terms notice; hide someone's messages on this phone, or report a message or a person through the contact page with the details copied. Moderators can mute, kick and ban.
 
 ### 👤 Account & Personalization
 - **Multi-Provider Sign-In** — Sign in with **Google**, **Microsoft**, **Facebook**, or **Discord**.
+- **Edit Profile** — Change your display name and photo (picked with the system photo picker, resized on the phone), make your watch list and seen list public or private, and choose whether to get WatchWhatWhere emails. Reachable from Account, from your public profile, and from the Lists tab when you share a private watch or seen list. Unsaved changes are kept through rotation and ask before they are discarded. A new account gets a short welcome step after signing in, to set its name, photo and email choice.
+- **Session Follows the Site** — The app checks your session again when it comes back to the front (at most every 5 minutes) and when the network returns; a session that ended on the website (expired, signed out or deleted elsewhere) signs the app out instead of leaving every action failing.
 - **Account Deletion** — Request deletion of your account and its data from the Account screen (or at [watchwhatwhere.com/delete](https://watchwhatwhere.com/delete)).
-- **Custom Lists** — Create, rename, and manage personal watchlists to track what you want to see.
-- **Provider Preferences** — Set your preferred streaming services to personalize your experience.
+- **Provider Preferences** — Mark streaming services as priority or hidden to personalize where-to-watch, with a search across all services.
+- **About & Legal** — App version, the TMDB attribution and notice, and the legal and support pages (with Watch Rooms switched on, also the YouTube terms); reachable signed in (Account) and signed out (the sign-in screen).
+- **Update Notice** — A dismissible “A new version of WatchWhatWhere is available.” banner when the Play Store has a newer version; versions below the site's minimum must update first.
 
 ### 📡 Offline Ready
 - **Smart Caching** — Pages you've viewed open instantly from the phone and refresh in the background; offline, you still see them.
@@ -78,10 +104,13 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 | **HTTPS Only** | Cleartext traffic is disabled by the network security config; only system certificate authorities are trusted. |
 | **Sign-In Without SDKs** | Google uses Android's Credential Manager. Microsoft, Facebook and Discord sign in on watchwhatwhere.com in a secure browser tab (Auth Tab / Custom Tab), never in an embedded WebView, so the app never sees your password. The site hands the session to the app with a one-time ticket that only works together with a secret verifier the app keeps (the PKCE idea, RFC 7636). |
 | **Session** | The app holds the same session cookie as the website, in app-private, no-backup storage. It is never backed up or copied to another device, and signing out ends it on the server too. |
-| **CSRF Protection** | Every request that changes data carries the site's double-submit CSRF token. |
+| **CSRF Protection** | Every POST to the site carries the site's double-submit CSRF token. |
+| **Watch Rooms** (hidden) | The room socket goes only to `wss://watchwhatwhere.com/websocket`. It is opened without cookies and authenticated with a one-time token from the signed-in session (or a guest token). Room chat is plain text; links in it are not clickable. |
+| **Rooms player** (hidden) | A WebView that loads only the YouTube IFrame player page bundled with the app (`assets/rooms_player.html`). It never gets the site's session (its cookie store is cleared once, before the first player), cannot navigate elsewhere (YouTube's own links open outside the app), and has no JavaScript bridge into the app: the app only runs scripts in it. |
+| **Profile photo** | Picked with the system photo picker (no storage permission), resized on the phone and uploaded only when you tap Save in Edit profile or Get started in the welcome step. |
 | **No Logging of Secrets** | HTTP logging exists only in debug builds; release builds strip debug logging with R8. |
 | **R8** | Release builds are minified and shrunk. |
-| **Minimal Permissions** | The app asks for `INTERNET` and `ACCESS_NETWORK_STATE`. The merged manifest also lists `USE_BIOMETRIC` and `USE_FINGERPRINT`: normal permissions (granted at install, no prompt) declared by AndroidX Credential Manager, the library behind Google sign-in. The app's own code never uses biometrics. It also lists `com.watchwhatwhere.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (`com.watchwhatwhere.app.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` in debug builds): androidx.core's own permission (protection level signature, so no other app can hold it), which keeps broadcast receivers registered at runtime private to the app on older Android versions. No prompt either. |
+| **Minimal Permissions** | The app asks for `INTERNET` and `ACCESS_NETWORK_STATE`. The merged manifest also lists `USE_BIOMETRIC` and `USE_FINGERPRINT`: normal permissions (granted at install, no prompt) declared by AndroidX Credential Manager, the library behind Google sign-in. The app's own code never uses biometrics. The profile photo comes from the system photo picker, which needs no storage permission. It also lists `com.watchwhatwhere.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (`com.watchwhatwhere.app.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` in debug builds): androidx.core's own permission (protection level signature, so no other app can hold it), which keeps broadcast receivers registered at runtime private to the app on older Android versions. No prompt either. |
 
 ---
 
@@ -91,7 +120,8 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 | --- | --- |
 | **Language** | Kotlin 2.4.21 (native; no cross-platform frameworks) |
 | **UI** | Jetpack Compose BOM 2026.11.01, Material 3, edge-to-edge, predictive back |
-| **Networking** | Retrofit 3 + OkHttp 5, kotlinx-serialization |
+| **Networking** | Retrofit 3 + OkHttp 5 (also the WebSocket of the hidden Watch Rooms), kotlinx-serialization |
+| **Video** | Watch Rooms (hidden): the YouTube IFrame Player in a platform WebView, driven with `evaluateJavascript` (no extra library) |
 | **Dependency Injection** | Hilt 2.60 (KSP) |
 | **Images** | Coil 2.7 (250 MB disk cache) |
 | **Offline** | Response cache for public pages + OkHttp HTTP cache |
@@ -109,13 +139,20 @@ com.watchwhatwhere.app/
 │   ├── api/              # Retrofit API interfaces
 │   ├── cache/            # Custom ResponseCache for offline support
 │   ├── model/            # Kotlinx Serialization data models
-│   └── repository/       # Repositories: cached pages first, then fresh from the network
-├── di/                   # Hilt dependency injection modules
+│   ├── net/              # ConnectivityObserver: is the phone online (validated network)
+│   ├── repository/       # Repositories: cached pages first, then fresh from the network
+│   ├── rooms/            # Watch Rooms: REST, WebSocket, message parsing, the room's state and rules
+│   └── DataModule.kt     # Hilt bindings of the data layer (cache, adult filter, sign-out hooks)
+├── di/                   # Hilt modules: network (OkHttp, cookie jar, CSRF), app scope
 └── ui/
     ├── components/       # Reusable composables (TitleCard, ErrorScreen, etc.)
-    ├── navigation/       # NavHost and route definitions
+    ├── navigation/       # NavHost, route definitions, the bottom bar and app-wide banners
     ├── screens/          # Full-page screen composables
-    └── theme/            # Material 3 theming (colors, typography)
+    │   └── rooms/        # The Rooms tab and a room: player, chat, queue, people, moderation
+    │                     # (the player page itself is assets/rooms_player.html)
+    ├── theme/            # Material 3 theming (colors, typography)
+    ├── Links.kt          # Website pages the app links to; Custom Tab and external opening
+    └── TestTags.kt       # Test tags used by the emulator smoke test
 ```
 
 The app follows **MVVM**: ViewModels expose UI state as flows to Compose. Public pages are cached on the phone for instant and offline browsing; personal data (lists, ratings, profile) is never written to disk.
@@ -126,7 +163,8 @@ The app follows **MVVM**: ViewModels expose UI state as flows to Compose. Public
 
 ### Builds from GitHub Actions
 Every push to `main` runs [`.github/workflows/android.yml`](.github/workflows/android.yml), which builds, runs the unit
-tests, lint, a 16 KB page-size check and an emulator smoke test against the live site, and produces:
+tests, lint, a 16 KB page-size check and an emulator smoke test against the live site (its Rooms check, which opens the Rooms tab
+but never a room, is skipped while Rooms is hidden, and the Sign in check then makes sure there is no Rooms tab), and produces:
 
 - **Debug APK** (`watchwhatwhere-<version>-debug.apk`): installs next to the Play Store app as *WatchWhatWhere Debug*.
   The newest one is always on the [`debug-latest`](https://github.com/karthic/watchwhatwhereandroid/releases/tag/debug-latest)

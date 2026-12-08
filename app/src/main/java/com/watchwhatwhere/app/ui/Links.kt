@@ -31,6 +31,22 @@ object SiteLinks {
 }
 
 /**
+ * Share a link with the system share sheet (chooser title “Share link”, spec §1.10): [url] as
+ * the text, [subject] for apps that use one (email).
+ */
+fun Context.shareLink(url: String, subject: String) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, url)
+        .putExtra(Intent.EXTRA_SUBJECT, subject)
+    try {
+        startActivity(Intent.createChooser(send, "Share link"))
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(this, "No app on this phone can share that link.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/**
  * Open a web page in a Custom Tab (stays inside the app, dark toolbar), falling back to any
  * browser, and never crashing when nothing can open it.
  */

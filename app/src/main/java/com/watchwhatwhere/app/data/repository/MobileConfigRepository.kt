@@ -1,6 +1,7 @@
 package com.watchwhatwhere.app.data.repository
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.edit
 import com.watchwhatwhere.app.data.api.MobileConfigApi
@@ -20,9 +21,11 @@ import javax.inject.Singleton
 /**
  * Repository for fetching and caching the remote mobile config.
  * - loadLocal(): last fetched copy (SharedPreferences) or the bundled asset, instantly
- * - refresh(): the live https://watchwhatwhere.com/mobileconfig.json, on every start
+ * - refresh(): the live https://watchwhatwhere.com/mobileconfig.json, at start and again when the
+ *   app comes back to the front after 15 minutes ([SessionCheckPolicy])
  * - Falls back to cached config on network failure
  * - Exposes a StateFlow<MobileConfig> for reactive access
+ * - Remembers which app.version the "new version available" banner was dismissed for
  */
 @Singleton
 class MobileConfigRepository @Inject constructor(
@@ -35,7 +38,7 @@ class MobileConfigRepository @Inject constructor(
         private const val PREFS_NAME = "mobile_config_prefs"
         private const val KEY_CONFIG_JSON = "config_json"
         private const val KEY_LAST_FETCH = "last_fetch_timestamp"
-        private const val FETCH_INTERVAL_MS = 24 * 60 * 60 * 1000L // 24 hours
+        private const val KEY_UPDATE_BANNER_DISMISSED = "update_banner_dismissed_version"
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -45,6 +48,11 @@ class MobileConfigRepository @Inject constructor(
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    /** When the live config was last fetched in this run ([SystemClock.elapsedRealtime]), or null. */
+    @Volatile
+    var lastRefreshAt: Long? = null
+        private set
 
     /**
      * Load the config from disk (last fetched copy, or the bundled default) without touching
@@ -56,7 +64,7 @@ class MobileConfigRepository @Inject constructor(
         if (_config.value == null) loadBundledDefault()
     }
 
-    /** Fetch the live config from the server (on every start; it's small and cached by Cloudflare). */
+    /** Fetch the live config from the server (small, and cached by Cloudflare). */
     suspend fun refresh(): Result<MobileConfig> {
         _isLoading.value = true
         try {
@@ -84,6 +92,7 @@ class MobileConfigRepository @Inject constructor(
                 putLong(KEY_LAST_FETCH, System.currentTimeMillis())
             }
             _config.value = config
+            lastRefreshAt = SystemClock.elapsedRealtime()
             Log.d(TAG, "Config fetched from network: v${config.app.version}, minVersion=${config.app.minVersion}")
             Result.success(config)
         } catch (e: Exception) {
@@ -140,6 +149,14 @@ class MobileConfigRepository @Inject constructor(
     private fun sanitize(config: MobileConfig): MobileConfig =
         config.copy(content = config.content.copy(genres = config.content.genres.filterNot { it.equals("Adult", ignoreCase = true) }))
 
+    /** The app.version the user dismissed the "new version available" banner for, or null. */
+    fun dismissedUpdateVersion(): String? = prefs.getString(KEY_UPDATE_BANNER_DISMISSED, null)
+
+    /** Don't offer [version] again (the banner returns for another, newer app.version). */
+    fun dismissUpdateBanner(version: String) {
+        prefs.edit { putString(KEY_UPDATE_BANNER_DISMISSED, version.trim()) }
+    }
+
     /**
      * Get the store URL to open for updates.
      * Falls back to the Play Store listing if the config has no store URL.
@@ -152,7 +169,7 @@ class MobileConfigRepository @Inject constructor(
     }
 }
 
-/** Version-name comparison for the forced-update check. */
+/** Version-name comparison for the forced-update check and the update banner. */
 object Versions {
     /**
      * True if [current] ("1.0.6") is lower than [minimum] ("1.1.0"). Suffixes such as "-debug"
@@ -170,5 +187,19 @@ object Versions {
             if (c > m) return false
         }
         return false // equal
+    }
+}
+
+/**
+ * The "A new version of WatchWhatWhere is available." banner (spec F2): offered while the installed
+ * version is below the config's app.version ([latest]), unless the forced-update screen shows
+ * (below [minVersion]) or the user dismissed this very app.version ([dismissed]).
+ */
+object UpdateBanner {
+    fun shouldShow(installed: String, latest: String, minVersion: String, dismissed: String?): Boolean {
+        val target = latest.trim()
+        if (target.isEmpty() || !Versions.isUpdateRequired(installed, target)) return false
+        if (Versions.isUpdateRequired(installed, minVersion)) return false
+        return dismissed?.trim() != target
     }
 }

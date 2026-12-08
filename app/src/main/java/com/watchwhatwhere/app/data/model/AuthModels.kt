@@ -34,7 +34,16 @@ data class UserInfo(
     /** Absolute URL (custom profile images come from the server as site-relative paths). */
     val picture: String? = null,
     val provider: String? = null,
-    val providerPrefs: List<ProviderPref> = emptyList()
+    val providerPrefs: List<ProviderPref> = emptyList(),
+    /**
+     * The account's public hash (myinfo.hash): the user's own /user/<hash> links. Null when the
+     * site sent none, or for a user remembered by an older app version (until the next check).
+     */
+    val hash: String? = null,
+    /** The watch list is private (users_data watchprivacy "0"); public when absent or anything else. */
+    val watchPrivate: Boolean = false,
+    /** The seen list is private (users_data seenprivacy "0"); public when absent or anything else. */
+    val seenPrivate: Boolean = false
 )
 
 /**
@@ -61,8 +70,15 @@ data class MyInfo(
     val level: String? = null,
     val hash: String? = null,
     val defaultshare: String? = null,
+    /** "0" = the watch list is private; anything else or absent = public. */
+    val watchprivacy: JsonElement? = null,
+    /** "0" = the seen list is private; anything else or absent = public. */
+    val seenprivacy: JsonElement? = null,
     @SerialName("providerPrefs")
-    val providerprefs: JsonElement? = null
+    val providerprefs: JsonElement? = null,
+    /** true only in the first session reply after the account was made (the site then forgets it). */
+    @SerialName("is_new")
+    val isNew: JsonElement? = null
 )
 
 @Serializable

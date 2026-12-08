@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -28,20 +31,47 @@ data class PagingState<out T>(
     val endReached: Boolean = false,
     /** The last load failed; [Paginator.retry] loads the same page again. */
     val error: Throwable? = null,
+    /**
+     * [error] came from loading the list shown again (pull to refresh, [Paginator.reloadLoaded]),
+     * not from its next page: the list stayed as it was.
+     */
+    val refreshFailed: Boolean = false,
     /** Some pages shown are copies saved on this phone (offline): when the oldest was saved. */
     val savedAt: Long? = null
 ) {
-    /** Time to ask for the next page (when the user nears the end of the list). */
+    /**
+     * Time to ask for the next page (when the user nears the end of the list). A failed refresh
+     * doesn't stop it: the list shown pages on.
+     */
     val canLoadMore: Boolean
-        get() = loaded && !endReached && error == null && !isLoadingFirstPage && !isLoadingMore && !isRefreshing
+        get() = loaded && !endReached && (error == null || refreshError != null) &&
+            !isLoadingFirstPage && !isLoadingMore && !isRefreshing
 
     /** Nothing could be shown: a full-screen error with Retry. */
     val firstPageError: Throwable?
         get() = error.takeIf { items.isEmpty() }
 
-    /** A later page (or a refresh) failed: keep the list, offer Retry at its end. */
+    /**
+     * Loading the list shown again failed: it stays as it was, and the screen says so where the
+     * user pulled (a Snackbar, spec §1.4).
+     */
+    val refreshError: Throwable?
+        get() = error.takeIf { items.isNotEmpty() && refreshFailed }
+
+    /** The next page failed: keep the list, offer Retry at its end. */
     val loadMoreError: Throwable?
+        get() = error.takeIf { items.isNotEmpty() && !refreshFailed }
+
+    /**
+     * Either failure with the list kept ([loadMoreError] or [refreshError]), for a screen that
+     * shows both at the list's end with Retry (it has no Snackbar for a failed refresh).
+     */
+    val footerError: Throwable?
         get() = error.takeIf { items.isNotEmpty() }
+
+    /** [canLoadMore] for a screen that shows [footerError]: any failure waits for its Retry. */
+    val canLoadMoreUnlessFailed: Boolean
+        get() = canLoadMore && error == null
 
     /** The whole list is empty (not an error): "No titles here". */
     val isEmpty: Boolean
@@ -49,8 +79,15 @@ data class PagingState<out T>(
 }
 
 /**
+ * Each failed refresh of a list that stays shown ([PagingState.refreshError]), once: for a
+ * screen that says so in a Snackbar.
+ */
+fun <T> Flow<PagingState<T>>.refreshFailures(): Flow<Throwable> =
+    map { it.refreshError }.distinctUntilChanged().filterNotNull()
+
+/**
  * The one paging helper for every list (Browse, provider titles, production company, the
- * profile lists). Pages are numbered from 0; [loader] turns a page number into a [Resource]
+ * profile lists, Community Lists, Unmatched Titles). Pages are numbered from 0; [loader] turns a page number into a [Resource]
  * flow (saved copy first when there is one, see [CachedLoader]).
  *
  *  - Items are de-duplicated by [keyOf] across pages (lists can shift while paging, and the
@@ -58,7 +95,9 @@ data class PagingState<out T>(
  *  - The end comes only from the pages themselves ([PageOf.isLast]: an empty page, the site's
  *    {} or 404, or hasMore=false), never from a page being shorter than usual: the site drops
  *    hidden titles from its blocks of 100.
- *  - A failed page isn't counted: [retry] asks for the same page again.
+ *  - A failed page isn't counted: [retry] asks for the same page again. A failed refresh
+ *    ([PagingState.refreshError]) keeps the list shown, which still pages on; a failed next
+ *    page ([PagingState.loadMoreError]) stops paging until [retry].
  *  - [restart] (another type, genre or provider) and [reset] (another account) cancel the
  *    request in flight, so a page of the old list can never be added to the new one.
  *  - [reloadLoaded] (the list changed on the site) loads the pages shown again and swaps them
@@ -114,7 +153,7 @@ class Paginator<T, K>(
         if (pages.isEmpty()) {
             cancelInFlight()
             failed = null
-            _state.update { it.copy(error = null) }
+            _state.update { it.copy(error = null, refreshFailed = false) }
             load(0, refresh = false)
             return
         }
@@ -143,7 +182,9 @@ class Paginator<T, K>(
         cancelInFlight()
         val gen = generation
         failed = null
-        _state.update { it.copy(isLoadingFirstPage = false, isLoadingMore = false, isRefreshing = true, error = null) }
+        _state.update {
+            it.copy(isLoadingFirstPage = false, isLoadingMore = false, isRefreshing = true, error = null, refreshFailed = false)
+        }
         job = scope.launch {
             val fresh = ArrayList<FreshPage<T>>(pageCount)
             for (index in 0 until pageCount) {
@@ -171,6 +212,7 @@ class Paginator<T, K>(
                     loaded = true,
                     endReached = endReached,
                     error = null,
+                    refreshFailed = false,
                     isLoadingFirstPage = false,
                     isLoadingMore = false,
                     isRefreshing = false
@@ -233,7 +275,8 @@ class Paginator<T, K>(
                 isLoadingFirstPage = !refresh && pages.isEmpty(),
                 isLoadingMore = !refresh && pages.isNotEmpty(),
                 isRefreshing = refresh,
-                error = null
+                error = null,
+                refreshFailed = false
             )
         }
         job = scope.launch {
@@ -366,7 +409,14 @@ class Paginator<T, K>(
     private fun fail(index: Int, refresh: Boolean, error: Throwable, reload: Boolean = false) {
         failed = Failure(index, refresh, reload)
         _state.update {
-            it.copy(error = error, isLoadingFirstPage = false, isLoadingMore = false, isRefreshing = false)
+            it.copy(
+                error = error,
+                // Only when a list is shown: with nothing to show it is the first page's error.
+                refreshFailed = refresh && it.items.isNotEmpty(),
+                isLoadingFirstPage = false,
+                isLoadingMore = false,
+                isRefreshing = false
+            )
         }
     }
 }
