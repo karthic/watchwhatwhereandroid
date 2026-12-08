@@ -1791,7 +1791,8 @@ private fun EpisodesSection(
 @Composable
 private fun EpisodeCard(episode: Episode, onClick: (() -> Unit)?) {
     val name = episode.name?.takeIf { it.isNotBlank() } ?: episode.nama.orEmpty()
-    val description = "Season ${episode.seasonnum ?: 0}, episode ${episode.episodenum ?: 0}: $name"
+    val position = "Season ${episode.seasonnum ?: 0}, episode ${episode.episodenum ?: 0}"
+    val description = if (name.isBlank()) position else "$position: $name"
     val action = if (onClick != null) {
         Modifier.clickable(onClickLabel = "Open episode", role = Role.Button, onClick = onClick)
     } else {

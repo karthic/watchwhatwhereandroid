@@ -299,13 +299,15 @@ class ProfileRepository @Inject constructor(
     // Reviews
     // ─────────────────────────────────────────────
 
-    /** The user's own review of a title, or null. */
+    /**
+     * The user's own review of a title, or null. Without one the site sends the JSON string "[]"
+     * (null, [] and {} count the same); an empty reply is the site's "nobody is signed in",
+     * confirmed with a session check like every signed-in call ([SessionProbe]).
+     */
     suspend fun getUserReview(titleId: String): Result<String?> = resultOf {
-        val body = post("func" to "review", "do" to "get", "titleid" to titleId)
-        if (body.isBlank() || body.trim() in setOf("null", "[]", "{}")) {
-            null
-        } else {
-            ((SiteJson.actionReply(body) as? JsonObject)?.get("content") as? JsonPrimitive)?.contentOrNull
+        when (val root = action("func" to "review", "do" to "get", "titleid" to titleId)) {
+            is JsonObject -> (root["content"] as? JsonPrimitive)?.contentOrNull
+            else -> null
         }
     }
 
@@ -350,8 +352,6 @@ class ProfileRepository @Inject constructor(
     // ─────────────────────────────────────────────
     // internals
     // ─────────────────────────────────────────────
-
-    private suspend fun post(vararg fields: Pair<String, String>): String = api.postAction(mapOf(*fields)).string()
 
     /** [resultOf] for a change to the user's data: counts it in [changes] when the site accepted it. */
     private inline fun <T> changing(kind: ProfileChange, block: () -> T): Result<T> =

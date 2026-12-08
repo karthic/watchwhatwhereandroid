@@ -8,6 +8,7 @@ import com.watchwhatwhere.app.data.testJson
 import kotlinx.coroutines.test.runTest
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -180,6 +181,36 @@ class ProfileRepositoryTest {
         reply = { """{"success":false,"error":"List not found"}""" }
         assertTrue(repository().addToList("5", "12").exceptionOrNull() is ServerMessageException)
         assertEquals(0, sessionChecks)
+    }
+
+    // ── your own review (spec §1.3: an empty reply is confirmed) ──────────
+
+    @Test
+    fun yourReviewIsTheRowsContent() = runTest {
+        reply = { """{"id":"3","userid":"42","titleid":"1","content":"Loved it.","tima":"1732900000"}""" }
+        assertEquals("Loved it.", repository().getUserReview("1").getOrThrow())
+        assertEquals(mapOf("func" to "review", "do" to "get", "titleid" to "1"), sent.single())
+    }
+
+    @Test
+    fun noReviewIsNull() = runTest {
+        val repo = repository()
+        // The site's answer without a review is the JSON string "[]" (json_encode twice).
+        for (body in listOf("\"[]\"", "[]", "{}", "null")) {
+            reply = { body }
+            assertNull(body, repo.getUserReview("1").getOrThrow())
+        }
+        assertEquals(0, sessionChecks)
+    }
+
+    @Test
+    fun anEmptyReviewReplyIsConfirmedWithASessionCheck() = runTest {
+        reply = { "" }
+        val repo = repository()
+        assertTrue(repo.getUserReview("1").exceptionOrNull() is NotSignedInException)
+        sessionAnswer = { ActionUnavailableException() }
+        assertTrue(repo.getUserReview("1").exceptionOrNull() is ActionUnavailableException)
+        assertEquals(2, sessionChecks)
     }
 
     @Test
