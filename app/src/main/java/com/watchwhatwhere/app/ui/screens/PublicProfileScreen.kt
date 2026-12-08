@@ -47,7 +47,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -87,7 +86,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
@@ -177,12 +175,7 @@ fun PublicProfileScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
 
-    LaunchedEffect(viewModel, snackbarHostState) {
-        viewModel.message.filterNotNull().collectLatest { message ->
-            snackbarHostState.showSnackbar(message.text)
-            viewModel.messageShown(message)
-        }
-    }
+    MessageSnackbars(viewModel.message, snackbarHostState, viewModel::messageShown)
 
     val profile = (state as? PublicPageState.Loaded)?.value
     val name = profile?.let { ListTexts.ownerName(it.name) }

@@ -105,10 +105,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -404,12 +402,7 @@ fun EditProfileScreen(
         if (closed) onClose()
     }
 
-    LaunchedEffect(viewModel, snackbarHostState) {
-        viewModel.message.filterNotNull().collectLatest { message ->
-            snackbarHostState.showSnackbar(message.text)
-            viewModel.messageShown(message)
-        }
-    }
+    MessageSnackbars(viewModel.message, snackbarHostState, viewModel::messageShown)
 
     // The system photo picker: images only, no storage permission.
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->

@@ -56,7 +56,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -117,9 +116,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -342,12 +339,7 @@ fun PublicListScreen(
     val gridState = rememberLazyGridState()
     var menuOpen by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(viewModel, snackbarHostState) {
-        viewModel.message.filterNotNull().collectLatest { message ->
-            snackbarHostState.showSnackbar(message.text)
-            viewModel.messageShown(message)
-        }
-    }
+    MessageSnackbars(viewModel.message, snackbarHostState, viewModel::messageShown)
 
     picker?.let { open ->
         CopyToListDialog(
@@ -606,12 +598,7 @@ fun PublicUserListScreen(
     val gridState = rememberLazyGridState()
     val locale = LocalConfiguration.current.locales[0]
 
-    LaunchedEffect(viewModel, snackbarHostState) {
-        viewModel.message.filterNotNull().collectLatest { message ->
-            snackbarHostState.showSnackbar(message.text)
-            viewModel.messageShown(message)
-        }
-    }
+    MessageSnackbars(viewModel.message, snackbarHostState, viewModel::messageShown)
 
     Scaffold(
         contentWindowInsets = ScreenInsets.content,

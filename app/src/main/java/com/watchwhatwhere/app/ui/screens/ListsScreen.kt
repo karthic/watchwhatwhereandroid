@@ -83,10 +83,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -183,13 +181,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -224,8 +220,9 @@ data class PageState<T>(
 
 /**
  * A Snackbar message, optionally with an action (Undo). Every message is a new one (no equality
- * by text), so the same text twice shows twice; it stays until shown, so a rotation doesn't
- * lose it.
+ * by text), so the same text twice shows twice. It stays until its Snackbar has had its chance
+ * (shown, replaced, or cut short because the screen left), so a rotation doesn't lose it and
+ * coming back to the screen doesn't show it again ([showMessages]).
  */
 class ListsMessage(val text: String, val actionLabel: String? = null, val onAction: (() -> Unit)? = null)
 
@@ -1055,18 +1052,7 @@ fun ListsScreen(
     LaunchedEffect(selectedTab, account) { viewModel.ensureLoaded(selectedTab) }
 
     // Messages from the site (e.g. "Maximum of 10 share lists allowed"), confirmations and Undo.
-    LaunchedEffect(viewModel, snackbarHostState) {
-        viewModel.message.filterNotNull().collectLatest { message ->
-            val label = message.actionLabel
-            val result = if (label == null) {
-                snackbarHostState.showSnackbar(message.text)
-            } else {
-                snackbarHostState.showSnackbar(message.text, actionLabel = label, duration = SnackbarDuration.Long)
-            }
-            viewModel.messageShown(message)
-            if (result == SnackbarResult.ActionPerformed) message.onAction?.invoke()
-        }
-    }
+    MessageSnackbars(viewModel.message, snackbarHostState, viewModel::messageShown)
 
     val openList = selectedList
     // Reorder of the open list (it survives rotation and the system closing the app).
