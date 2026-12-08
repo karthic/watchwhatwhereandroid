@@ -24,8 +24,8 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.ResponseBody
@@ -102,6 +102,9 @@ class WelcomeSaveTest {
         override val isOnline: StateFlow<Boolean> = MutableStateFlow(true)
     }
 
+    // The session check after a save runs in the app's scope (backgroundScope here), which
+    // runCurrent() runs and advanceUntilIdle() doesn't.
+
     @Before
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -125,7 +128,7 @@ class WelcomeSaveTest {
         val viewModel = WelcomeViewModel(auth, profile, ProfilePhotoReader(context), online)
         val messages = mutableListOf<String>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.messages.toList(messages) }
-        advanceUntilIdle()
+        runCurrent()
         assertEquals("id:42", viewModel.state.value.account)
         assertEquals("Ann", viewModel.state.value.name)
         return Setup(auth, viewModel, messages)
@@ -148,7 +151,7 @@ class WelcomeSaveTest {
         assertFalse(replyCancelled)
 
         reply.complete(SAVED.toResponseBody())
-        advanceUntilIdle()
+        runCurrent()
         // Saved: the session is checked again; nothing else is sent and the step doesn't come back.
         assertEquals(2, sessionChecks)
         assertEquals(1, posts.size)
@@ -165,7 +168,7 @@ class WelcomeSaveTest {
         assertNull(viewModel.state.value.account)
 
         reply.completeExceptionally(IOException("offline"))
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(listOf(WelcomeViewModel.SAVE_FAILED), messages)
         assertEquals(1, sessionChecks)
         assertNull(viewModel.state.value.account)
@@ -179,11 +182,11 @@ class WelcomeSaveTest {
         viewModel.skip()
 
         auth.logout()
-        advanceUntilIdle()
+        runCurrent()
         assertTrue(replyCancelled)
 
         reply.completeExceptionally(IOException("offline"))
-        advanceUntilIdle()
+        runCurrent()
         assertTrue(messages.isEmpty())
         assertEquals(1, sessionChecks)
         viewModel.viewModelScope.cancel()
@@ -200,7 +203,7 @@ class WelcomeSaveTest {
         assertEquals("0", posts[0]["emailoptin"])
 
         reply.complete(SAVED.toResponseBody())
-        advanceUntilIdle()
+        runCurrent()
         assertNull(viewModel.state.value.account)
         assertNull(auth.pendingWelcome.value)
         assertEquals(2, sessionChecks)
@@ -212,7 +215,7 @@ class WelcomeSaveTest {
     fun skipWithoutSavingSendsNothing() = runTest {
         val (auth, viewModel, messages) = signedInNewAccount()
         viewModel.skip()
-        advanceUntilIdle()
+        runCurrent()
         assertNull(viewModel.state.value.account)
         assertNull(auth.pendingWelcome.value)
         assertTrue(posts.isEmpty())
