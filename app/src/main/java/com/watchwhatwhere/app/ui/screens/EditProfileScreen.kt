@@ -146,6 +146,28 @@ data class EditProfileUiState(
     /** Save is offered: something changed, the name isn't blank, nothing is running, online. */
     fun canSave(online: Boolean): Boolean =
         changed && form?.nameIsBlank == false && !saving && !readingPhoto && online
+
+    /** What Back (the arrow, the system and predictive Back) does now. */
+    val back: EditProfileBack
+        get() = when {
+            saving -> EditProfileBack.WAIT
+            changed -> EditProfileBack.CONFIRM
+            else -> EditProfileBack.LEAVE
+        }
+}
+
+/** What Back does on Edit profile (spec F12.2). */
+enum class EditProfileBack {
+    /**
+     * A Save is running: nothing until the site answers. Leaving would cancel the request half
+     * sent, while the site may still store some of it, and its answer (“Saved.”, the session
+     * check that updates the Account screen) would never come.
+     */
+    WAIT,
+
+    /** Something would be lost: “Discard changes?” first. */
+    CONFIRM,
+    LEAVE
 }
 
 /**
@@ -394,16 +416,17 @@ fun EditProfileScreen(
         if (uri != null) viewModel.pickPhoto(uri)
     }
 
-    val changed = state.changed
-    // Back (the arrow, the system and predictive Back) asks first when something would be lost.
+    val back = state.back
+    // Back (the arrow, the system and predictive Back) asks first when something would be lost,
+    // and waits while a Save runs.
     val leave: () -> Unit = {
-        if (changed) {
-            confirmDiscard = true
-        } else {
-            onBackClick()
+        when (back) {
+            EditProfileBack.WAIT -> Unit
+            EditProfileBack.CONFIRM -> confirmDiscard = true
+            EditProfileBack.LEAVE -> onBackClick()
         }
     }
-    BackHandler(enabled = changed && !closed) { confirmDiscard = true }
+    BackHandler(enabled = back != EditProfileBack.LEAVE && !closed, onBack = leave)
 
     Scaffold(
         contentWindowInsets = ScreenInsets.content,
@@ -412,7 +435,7 @@ fun EditProfileScreen(
             TopAppBar(
                 title = { Text("Edit profile", modifier = Modifier.semantics { heading() }) },
                 navigationIcon = {
-                    IconButton(onClick = leave) {
+                    IconButton(onClick = leave, enabled = back != EditProfileBack.WAIT) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
