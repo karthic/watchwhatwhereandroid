@@ -45,18 +45,20 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 - **Curated Home Feed** — Browse trending and categorized content carousels updated regularly.
 - **Global Search** — Find any movie, show, or mini-series instantly with results grouped by type.
 - **Browsable Categories** — Filter by genre with infinite scroll through tens of thousands of titles (Trending has no genre lists on the site, so it offers no genre filter).
-- **Providers** — Browse every streaming service and the titles it carries; services you hid in your preferences stay listed, dimmed, at the end.
-- **Production Companies** — Open a company from a title page to see its other titles.
+- **Providers** — Browse every streaming service and the titles it carries; services you hid in your preferences stay listed, dimmed, at the end. A service's page starts with its logo, website and description, as on the website.
+- **Production Companies** — Open a company from a title page to see its other titles, under the company's logo, country, website and description.
+- **Unmatched Titles** — Watch links the site hasn't matched to a title yet (from Home), with the provider's poster, cost and description, and a button that opens the title on the provider's site or app.
 
 ### 📺 Streaming Availability
 - **Where-to-Watch Links** — See every streaming provider carrying a title, complete with provider logos and direct links.
 - **Smart Sorting** — Watch options are grouped and prioritized: **Free → Subscription → Rent → Buy**, so you always see the best deal first.
+- **Watch Episodes** — On a series page, the services that have single episodes, in the same cost order and your provider preferences; tap a service to see its episodes and open one.
 
 ### 🎥 Rich Detail Pages
 - **Full Metadata** — Ratings (visual 5-star display), runtime, genres, budget, revenue, release dates, and status.
 - **Trailers** — Open trailers in the YouTube app (or browser) from any title page.
 - **Cast & Crew** — Browse artist profiles with bios, filmography, and cross-navigation.
-- **TV Series** — Season selectors and episode lists with thumbnails; tap an episode to open its own page (cast, where to watch, reviews). An episode page links back to its series (“Part of True Justice, Season 2, Episode 4”).
+- **TV Series** — Season selectors and episode lists with thumbnails (marked FREE when the episode is free to watch); tap an episode to open its own page (cast, where to watch, reviews). An episode page links back to its series (“Part of True Justice, Season 2, Episode 4”).
 - **Recommendations** — Discover similar and recommended titles from every detail page.
 - **Share** — Send a title's link with the system share sheet.
 
@@ -69,7 +71,7 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 
 ### 👤 Account & Personalization
 - **Multi-Provider Sign-In** — Sign in with **Google**, **Microsoft**, **Facebook**, or **Discord**.
-- **Edit Profile** — Change your display name and photo (picked with the system photo picker, resized on the phone), make your watch list and seen list public or private, and choose whether to get WatchWhatWhere emails. Reachable from Account, from your public profile, and from the Lists tab when you share a private watch or seen list. Unsaved changes are kept through rotation and ask before they are discarded.
+- **Edit Profile** — Change your display name and photo (picked with the system photo picker, resized on the phone), make your watch list and seen list public or private, and choose whether to get WatchWhatWhere emails. Reachable from Account, from your public profile, and from the Lists tab when you share a private watch or seen list. Unsaved changes are kept through rotation and ask before they are discarded. A new account gets a short welcome step after signing in, to set its name, photo and email choice.
 - **Session Follows the Site** — The app checks your session again when it comes back to the front (at most every 5 minutes) and when the network returns; a session that ended on the website (expired, signed out or deleted elsewhere) signs the app out instead of leaving every action failing.
 - **Account Deletion** — Request deletion of your account and its data from the Account screen (or at [watchwhatwhere.com/delete](https://watchwhatwhere.com/delete)).
 - **Provider Preferences** — Mark streaming services as priority or hidden to personalize where-to-watch, with a search across all services.
