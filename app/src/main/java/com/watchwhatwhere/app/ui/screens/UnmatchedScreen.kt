@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -207,8 +208,10 @@ fun UnmatchedScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     val snackbarHostState = remember { SnackbarHostState() }
-    // The entry whose sheet is open (survives rotation; found again in the reloaded list).
-    var openKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // The entry whose sheet is open, saved whole: after a rotation or after the system closed the
+    // app, its sheet comes back with the screen at once, even before its block loads again (the
+    // list starts from the first block then), and it never opens by itself later.
+    var open by rememberSaveable(stateSaver = UnmatchedTitleSaver) { mutableStateOf<UnmatchedTitle?>(null) }
 
     MessageSnackbars(viewModel.message, snackbarHostState, viewModel::messageShown)
 
@@ -293,7 +296,7 @@ fun UnmatchedScreen(
                             }
                             else -> {
                                 items(uiState.items, key = { it.key }, contentType = { "unmatched" }) { item ->
-                                    UnmatchedCard(item = item, onClick = { openKey = item.key })
+                                    UnmatchedCard(item = item, onClick = { open = item })
                                 }
                                 // Only a failed next block: a failed refresh is the Snackbar's.
                                 if (uiState.isLoadingMore || uiState.loadMoreError != null) {
@@ -313,11 +316,49 @@ fun UnmatchedScreen(
         }
     }
 
-    val open = openKey?.let { key -> uiState.items.firstOrNull { it.key == key } }
-    if (open != null) {
-        UnmatchedSheet(item = open, onDismiss = { openKey = null })
+    open?.let { item ->
+        UnmatchedSheet(item = item, onDismiss = { open = null })
     }
 }
+
+/**
+ * Keeps the open sheet's entry, whole, across rotation and process death (spec §1.7): every field
+ * by name, the cast as an ArrayList, so it fits in the saved state. A required field missing or of
+ * another type restores as no sheet.
+ */
+internal val UnmatchedTitleSaver = mapSaver<UnmatchedTitle?>(
+    save = { item ->
+        if (item == null) emptyMap()
+        else mapOf(
+            "title" to item.title,
+            "year" to item.year,
+            "source" to item.source,
+            "watchUrl" to item.watchUrl,
+            "actors" to ArrayList(item.actors),
+            "description" to item.description,
+            "imageUrl" to item.imageUrl,
+            "viewcost" to item.viewcost,
+            "provider" to item.provider,
+            "providerLogoUrl" to item.providerLogoUrl,
+            "pageUrl" to item.pageUrl
+        )
+    },
+    restore = restore@{ map ->
+        UnmatchedTitle(
+            title = map["title"] as? String ?: return@restore null,
+            year = map["year"] as? String,
+            source = map["source"] as? String ?: return@restore null,
+            watchUrl = map["watchUrl"] as? String,
+            actors = (map["actors"] as? List<*>)?.filterIsInstance<String>() ?: return@restore null,
+            description = map["description"] as? String,
+            imageUrl = map["imageUrl"] as? String,
+            viewcost = map["viewcost"] as? String ?: return@restore null,
+            provider = map["provider"] as? String ?: return@restore null,
+            providerLogoUrl = map["providerLogoUrl"] as? String,
+            pageUrl = map["pageUrl"] as? String ?: return@restore null
+        )
+    }
+)
 
 /**
  * An unmatched title: the provider's poster with the cost badge and the provider's logo, the
