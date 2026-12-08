@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -502,7 +503,13 @@ private fun CopyToListDialog(
                         ) {
                             Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                                 if (copying) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    // Read out with the list's name: “Copying, <list>” (spec §1.5).
+                                    CircularProgressIndicator(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .semantics { contentDescription = "Copying" },
+                                        strokeWidth = 2.dp
+                                    )
                                 } else {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,

@@ -2949,7 +2949,7 @@ private enum class CopyFrom(val label: String) {
  * “Copy titles into “<list>””: from the user's watchlist, seen list or another list's link. The
  * choice and the link survive rotation and process death. A link that isn't one is refused here
  * ([ListCopy.parseLink]); only the list's hash goes to the site. While the copy runs, Copy shows
- * progress and nothing can be changed; offline, Copy is greyed out.
+ * progress (read out as “Copying”) and nothing can be changed; offline, Copy is greyed out.
  */
 @Composable
 private fun CopyTitlesInDialog(
@@ -3044,7 +3044,13 @@ private fun CopyTitlesInDialog(
         confirmButton = {
             TextButton(onClick = { submit() }, enabled = isOnline && !running) {
                 if (running) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    // The button has no text while it runs: TalkBack reads this instead (spec §1.5).
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .semantics { contentDescription = "Copying" },
+                        strokeWidth = 2.dp
+                    )
                 } else {
                     Text("Copy")
                 }
