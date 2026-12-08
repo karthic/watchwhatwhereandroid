@@ -2,6 +2,7 @@ package com.watchwhatwhere.app.data.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonElement
 import okio.ByteString.Companion.encodeUtf8
 import java.text.SimpleDateFormat
@@ -38,7 +39,21 @@ data class TitleDetail(
      */
     val maintitle: JsonElement? = null,
     /** On an episode page: {id, titleid, episodeid, seasonnum, episodenum}; {} on other titles. */
-    val episodeinfo: JsonElement? = null
+    val episodeinfo: JsonElement? = null,
+    /**
+     * On a series page: each episode's watch links, [{episodeid, id, source, viewcost, logo,
+     * provider}] (missing or [] on most titles). Kept as JSON: read with [EpisodeWatch].
+     */
+    val episodewatch: JsonElement? = null,
+    /** The “Watch episodes” section, worked out once when the page is read ([EpisodeWatch.prepared]); not in the JSON. */
+    @Transient
+    val watchEpisodes: EpisodeWatchModel? = null,
+    /**
+     * Episode keys with a free watch link ([EpisodeWatch.freeEpisodeKeys]), or null when the page
+     * has no episodewatch list; not in the JSON.
+     */
+    @Transient
+    val freeEpisodeKeys: Set<String>? = null
 )
 
 @Serializable
@@ -111,7 +126,9 @@ data class Episode(
     val stillPathSmall: String? = null,
     @SerialName("still_path")
     val stillPath: String? = null,
-    val episodeinfo: EpisodeInfo? = null
+    val episodeinfo: EpisodeInfo? = null,
+    /** The costs of the episode's watch links as an older title file lists them (rarely on the episode itself). */
+    val wu: JsonElement? = null
 ) {
     val displayName: String
         get() = "S${seasonnum ?: 0}E${episodenum ?: 0} - ${name ?: nama ?: "Episode"}"
@@ -135,7 +152,11 @@ data class EpisodeInfo(
     @SerialName("still_path_small")
     val stillPathSmall: String? = null,
     @SerialName("poster_path_small")
-    val posterPathSmall: String? = null
+    val posterPathSmall: String? = null,
+    /** The episode's year (a string or a number); orders a Watch episodes tile ([EpisodeWatch]). */
+    val startYear: JsonElement? = null,
+    /** The costs of the episode's watch links (["free","plus"]): its card's FREE badge without an episodewatch list. */
+    val wu: JsonElement? = null
 )
 
 @Serializable

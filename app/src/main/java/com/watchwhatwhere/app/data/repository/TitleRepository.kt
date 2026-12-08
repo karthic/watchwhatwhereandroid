@@ -4,6 +4,7 @@ import com.watchwhatwhere.app.data.api.WatchWhatWhereApi
 import com.watchwhatwhere.app.data.cache.ResponseCache
 import com.watchwhatwhere.app.data.model.ArtistDetail
 import com.watchwhatwhere.app.data.model.ArtistSearchResult
+import com.watchwhatwhere.app.data.model.EpisodeWatch
 import com.watchwhatwhere.app.data.model.HomeResponse
 import com.watchwhatwhere.app.data.model.PageInfo
 import com.watchwhatwhere.app.data.model.PageInfoJson
@@ -343,7 +344,9 @@ class TitleRepository @Inject constructor(
         val adult = adultFilter.isAdult(detail)
         adultFilter.recordDetail(titleId, adult)
         return if (adult || adultFilter.isBlocked(titleId)) Parsed.Gone(NotAvailableReason.ADULT)
-        else Parsed.Ok(adultFilter.clean(detail))
+        // Watch episodes from the episodes left after the filter (spec §1.8), worked out here,
+        // off the main thread (a daily soap lists thousands of episodes).
+        else Parsed.Ok(EpisodeWatch.prepared(adultFilter.clean(detail)))
     }
 
     /** A title or artist body: the site's {"error":true} means hidden or removed. */

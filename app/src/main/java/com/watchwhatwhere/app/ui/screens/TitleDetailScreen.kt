@@ -89,6 +89,7 @@ import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.CastMember
 import com.watchwhatwhere.app.data.model.Episode
 import com.watchwhatwhere.app.data.model.EpisodeLinks
+import com.watchwhatwhere.app.data.model.EpisodeWatch
 import com.watchwhatwhere.app.data.model.ProductionCompany
 import com.watchwhatwhere.app.data.model.Review
 import com.watchwhatwhere.app.data.model.ReviewReportReason
@@ -112,6 +113,7 @@ import com.watchwhatwhere.app.di.SITE_BASE_URL
 import com.watchwhatwhere.app.ui.SiteLinks
 import com.watchwhatwhere.app.ui.TestTags
 import com.watchwhatwhere.app.ui.components.ErrorScreen
+import com.watchwhatwhere.app.ui.components.FreeBadge
 import com.watchwhatwhere.app.ui.components.StreamingLogo
 import com.watchwhatwhere.app.ui.components.TitleCarousel
 import com.watchwhatwhere.app.ui.components.savedAgo
@@ -454,7 +456,8 @@ class TitleDetailViewModel @Inject constructor(
      */
     private fun refreshProviderPrefsIfDue() {
         if (signedInUser.value == null) return
-        if (_uiState.value.detail?.watchurls.isNullOrEmpty()) return
+        val detail = _uiState.value.detail
+        if (detail?.watchurls.isNullOrEmpty() && detail?.watchEpisodes == null) return
         val version = repository.providerPrefsVersion.value
         val now = SystemClock.elapsedRealtime()
         if (lastPrefsRefresh != 0L && now - lastPrefsRefresh < PREFS_REFRESH_MS && version == prefsVersionSeen) return
@@ -983,6 +986,11 @@ private fun TitleDetailContent(
         reviewsOf(detail, user?.name, ownReview)
     }
     val seriesLink = remember(detail) { EpisodeLinks.seriesOf(detail) }
+    // Watch episodes (spec F6): worked out when the page was read; ordered by the preferences here.
+    val episodeWatch = detail.watchEpisodes
+    val episodeTiles = remember(episodeWatch, prefs) {
+        episodeWatch?.let { EpisodeWatch.ordered(it.tiles, prefs) }.orEmpty()
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1079,10 +1087,23 @@ private fun TitleDetailContent(
                 }
             }
 
+            // Links to single episodes (spec F6), also when the series has no links of its own.
+            if (episodeWatch != null && episodeTiles.isNotEmpty()) {
+                item(key = "episode_watch") {
+                    EpisodeWatchSection(
+                        model = episodeWatch,
+                        tiles = episodeTiles,
+                        prefs = prefs,
+                        modifier = Modifier.detailWidth()
+                    )
+                }
+            }
+
             detail.episodes?.takeIf { it.isNotEmpty() }?.let { episodes ->
                 item(key = "episodes") {
                     EpisodesSection(
                         episodes = episodes,
+                        freeKeys = detail.freeEpisodeKeys,
                         selectedSeason = selectedSeason,
                         onSelectSeason = viewModel::selectSeason,
                         onEpisodeClick = onTitleClick,
@@ -1730,6 +1751,7 @@ private fun sortWatchOptions(
 @Composable
 private fun EpisodesSection(
     episodes: List<Episode>,
+    freeKeys: Set<String>?,
     selectedSeason: Int,
     onSelectSeason: (Int) -> Unit,
     onEpisodeClick: (Long) -> Unit,
@@ -1777,6 +1799,7 @@ private fun EpisodesSection(
             items(shown) { episode ->
                 EpisodeCard(
                     episode = episode,
+                    free = EpisodeWatch.isFree(episode, freeKeys),
                     onClick = episode.titleId?.let { id -> { onEpisodeClick(id) } }
                 )
             }
@@ -1785,14 +1808,18 @@ private fun EpisodesSection(
 }
 
 /**
- * An episode: its still, number and name. A tap opens the episode's own title page (cast,
- * where to watch, reviews); an episode without an id is shown but can't be opened.
+ * An episode: its still, number and name, and the “FREE” badge when it has a free watch link
+ * (spec F6.6). A tap opens the episode's own title page (cast, where to watch, reviews); an
+ * episode without an id is shown but can't be opened.
  */
 @Composable
-private fun EpisodeCard(episode: Episode, onClick: (() -> Unit)?) {
+private fun EpisodeCard(episode: Episode, free: Boolean, onClick: (() -> Unit)?) {
     val name = episode.name?.takeIf { it.isNotBlank() } ?: episode.nama.orEmpty()
     val position = "Season ${episode.seasonnum ?: 0}, episode ${episode.episodenum ?: 0}"
-    val description = if (name.isBlank()) position else "$position: $name"
+    val description = buildString {
+        append(if (name.isBlank()) position else "$position: $name")
+        if (free) append(", free")
+    }
     val action = if (onClick != null) {
         Modifier.clickable(onClickLabel = "Open episode", role = Role.Button, onClick = onClick)
     } else {
@@ -1806,15 +1833,19 @@ private fun EpisodeCard(episode: Episode, onClick: (() -> Unit)?) {
             .then(action)
             .semantics { contentDescription = description }
     ) {
-        AsyncImage(
-            model = rememberDetailImage(episode.resolvedStillPath),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(112.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-        )
+        Box {
+            AsyncImage(
+                model = rememberDetailImage(episode.resolvedStillPath),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            )
+            // TalkBack hears "free" from the card's description.
+            if (free) FreeBadge(Modifier.align(Alignment.TopStart))
+        }
         // Read out as the card's description instead.
         Text(
             text = "S${episode.seasonnum ?: 0} E${episode.episodenum ?: 0}",
