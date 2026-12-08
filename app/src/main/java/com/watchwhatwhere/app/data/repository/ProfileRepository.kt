@@ -235,6 +235,18 @@ class ProfileRepository @Inject constructor(
         action("func" to "userlist", "do" to "put", "dowhat" to "reorderlist", "listid" to listId, "order" to ListOrder.json(order))
     }
 
+    /**
+     * Copy titles into the list [listId] from [source]: [ListCopy.WATCHLIST], [ListCopy.SEEN] or
+     * another list's hash ([ListCopy.parseLink]; never a whole link, see there). Returns how many
+     * titles were added (the ones the list already had don't count). Fails with the site's text:
+     * "List not found", "Invalid list URL", "List not found or is private".
+     */
+    suspend fun copyItems(listId: String, source: String): Result<Int> = changing(ProfileChange.LISTS) {
+        ListCopy.countOf(
+            action("func" to "userlist", "do" to "put", "dowhat" to "copyitems", "listid" to listId, "source" to source)
+        )
+    }
+
     // ─────────────────────────────────────────────
     // Default share list (per account, kept by the site)
     // ─────────────────────────────────────────────

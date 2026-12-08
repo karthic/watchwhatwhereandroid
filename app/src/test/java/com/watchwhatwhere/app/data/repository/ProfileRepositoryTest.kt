@@ -270,6 +270,55 @@ class ProfileRepositoryTest {
         )
     }
 
+    // ── custom lists: copy titles in (spec F10.6) ───────────────────────
+
+    @Test
+    fun copyInSendsCopyitemsAndReturnsTheCount() = runTest {
+        val repo = repository()
+        // PDO-style numeric string, then a number.
+        reply = { """{"success":true,"count":"3"}""" }
+        assertEquals(3, repo.copyItems("5", ListCopy.WATCHLIST).getOrThrow())
+        reply = { """{"success":true,"count":0}""" }
+        assertEquals(0, repo.copyItems("5", ListCopy.SEEN).getOrThrow())
+        assertEquals(
+            listOf(
+                mapOf("func" to "userlist", "do" to "put", "dowhat" to "copyitems", "listid" to "5", "source" to "watchlist"),
+                mapOf("func" to "userlist", "do" to "put", "dowhat" to "copyitems", "listid" to "5", "source" to "seen")
+            ),
+            sent
+        )
+        assertEquals(ProfileChanges(lists = 2), repo.changes.value)
+    }
+
+    @Test
+    fun copyInFromAListSendsOnlyItsHash() = runTest {
+        reply = { """{"success":true,"count":0}""" }
+        val link = ListCopy.parseLink("https://www.watchwhatwhere.com/list/ABC123def/?ref=share#top")
+        val hash = (link as ListCopy.Link.Hash).hash
+        assertEquals(0, repository().copyItems("5", hash).getOrThrow())
+        assertEquals("abc123def", sent.single()["source"])
+    }
+
+    @Test
+    fun aRefusedCopyCarriesTheSitesText() = runTest {
+        reply = { """{"success":false,"error":"List not found or is private"}""" }
+        val repo = repository()
+        val error = repo.copyItems("5", "abc123").exceptionOrNull()
+        assertTrue(error is ServerMessageException)
+        assertEquals("List not found or is private", error?.userMessage())
+        assertEquals(ProfileChanges(), repo.changes.value)
+        assertEquals(0, sessionChecks)
+    }
+
+    @Test
+    fun anEmptyCopyReplyIsConfirmedWithASessionCheck() = runTest {
+        reply = { "" }
+        val repo = repository()
+        assertTrue(repo.copyItems("5", ListCopy.WATCHLIST).exceptionOrNull() is NotSignedInException)
+        assertEquals(1, sessionChecks)
+        assertEquals(ProfileChanges(), repo.changes.value)
+    }
+
     @Test
     fun anEmptyListIsNoItems() = runTest {
         reply = { "[]" }

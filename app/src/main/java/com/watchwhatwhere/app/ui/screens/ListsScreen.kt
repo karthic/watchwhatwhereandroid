@@ -26,9 +26,13 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -53,6 +57,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -72,6 +77,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,12 +87,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -99,7 +110,9 @@ import com.watchwhatwhere.app.data.model.ProfileTitleItem
 import com.watchwhatwhere.app.data.model.ReviewItem
 import com.watchwhatwhere.app.data.model.UserList
 import com.watchwhatwhere.app.data.model.UserListItem
+import com.watchwhatwhere.app.data.net.NetworkStatus
 import com.watchwhatwhere.app.data.repository.AuthRepository
+import com.watchwhatwhere.app.data.repository.ListCopy
 import com.watchwhatwhere.app.data.repository.ListOrder
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.PagingState
@@ -173,13 +186,26 @@ data class PageState<T>(
  */
 class ListsMessage(val text: String, val actionLabel: String? = null, val onAction: (() -> Unit)? = null)
 
+/**
+ * The open “Copy titles into “<list>”” dialog (spec F10.6): the list it copies into and whether
+ * the copy is running (the dialog shows progress and can't be closed meanwhile).
+ */
+data class CopyInDialog(val listId: String, val listName: String, val running: Boolean = false)
+
 @OptIn(FlowPreview::class)
 @HiltViewModel
 class ListsViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     private val profileRepository: ProfileRepository,
-    authRepository: AuthRepository
+    authRepository: AuthRepository,
+    connectivity: NetworkStatus
 ) : ViewModel() {
+
+    /**
+     * A working (validated) connection. Every control that changes the user's data is disabled
+     * without one (spec §1.4), the same as the title page's actions.
+     */
+    val isOnline: StateFlow<Boolean> = connectivity.isOnline
 
     // Watchlist, Seen, Rated and Reviews are paged with the shared Paginator (no duplicates,
     // a failed page can be retried, the end comes from the site's hasMore).
@@ -226,6 +252,15 @@ class ListsViewModel @Inject constructor(
     private val _message = MutableStateFlow<ListsMessage?>(null)
     /** A message for the user (e.g. the site refused a change: "Maximum of 10 share lists allowed"). */
     val message: StateFlow<ListsMessage?> = _message.asStateFlow()
+
+    private val _copyIn = MutableStateFlow(
+        savedStateHandle.get<String>(KEY_COPY_LIST)?.let { id ->
+            CopyInDialog(listId = id, listName = savedStateHandle.get<String>(KEY_COPY_NAME).orEmpty())
+        }
+    )
+    /** The open Copy titles in dialog, or null; kept when the system closes the app. */
+    val copyIn: StateFlow<CopyInDialog?> = _copyIn.asStateFlow()
+    private var copyJob: Job? = null
 
     /** Every title id of the open list in the site's order, the ones not shown included. */
     private var listOrder: List<Long> = emptyList()
@@ -277,6 +312,8 @@ class ListsViewModel @Inject constructor(
         listOf(watchPager, seenPager, ratedPager, reviewsPager).forEach { it.reset() }
         userListsJob?.cancel()
         _userLists.value = PageState()
+        copyJob?.cancel()
+        setCopyIn(null)
         closeList()
         stale.clear()
         changesSeen = profileRepository.changes.value
@@ -526,6 +563,54 @@ class ListsViewModel @Inject constructor(
 
     private fun titleOf(item: UserListItem): String = item.nama?.trim()?.takeIf { it.isNotEmpty() } ?: "this title"
 
+    /** Open Copy titles in for [list] (F10.6). */
+    fun showCopyIn(list: UserList) {
+        if (_copyIn.value?.running == true) return
+        setCopyIn(CopyInDialog(listId = list.id, listName = list.nama))
+    }
+
+    /** Close Copy titles in; not while its copy runs (the dialog closes when it ends). */
+    fun dismissCopyIn() {
+        if (_copyIn.value?.running == true) return
+        setCopyIn(null)
+    }
+
+    private fun setCopyIn(dialog: CopyInDialog?) {
+        _copyIn.value = dialog
+        if (dialog == null) {
+            savedStateHandle.remove<String>(KEY_COPY_LIST)
+            savedStateHandle.remove<String>(KEY_COPY_NAME)
+        } else {
+            savedStateHandle[KEY_COPY_LIST] = dialog.listId
+            savedStateHandle[KEY_COPY_NAME] = dialog.listName
+        }
+    }
+
+    /**
+     * Copy titles into the dialog's list from [source] ([ListCopy.WATCHLIST], [ListCopy.SEEN] or
+     * another list's hash). The dialog shows progress until the site answers, then closes; a
+     * Snackbar says how many titles were copied, or the site's reason it couldn't. The open
+     * list reloads when titles came in.
+     */
+    fun copyTitlesIn(source: String) {
+        val dialog = _copyIn.value ?: return
+        if (dialog.running) return
+        _copyIn.value = dialog.copy(running = true)
+        copyJob = viewModelScope.launch {
+            val result = profileRepository.copyItems(dialog.listId, source)
+            setCopyIn(null)
+            result
+                .onSuccess { count ->
+                    ownChangeApplied(ProfileChange.LISTS)
+                    say(ListCopy.resultText(count, dialog.listName))
+                    if (count > 0 && _selectedList.value?.id == dialog.listId) {
+                        loadListItems(dialog.listId, refresh = true)
+                    }
+                }
+                .onFailure { say(it.userMessage()) }
+        }
+    }
+
     /** New lists are private unless the user chooses otherwise. */
     fun createList(name: String, privacy: String = "private") {
         viewModelScope.launch {
@@ -606,6 +691,8 @@ class ListsViewModel @Inject constructor(
     private companion object {
         const val KEY_TAB = "lists_tab"
         const val KEY_LIST = "lists_open"
+        const val KEY_COPY_LIST = "lists_copy_in"
+        const val KEY_COPY_NAME = "lists_copy_in_name"
         const val CHANGE_QUIET_MS = 300L
     }
 }
@@ -644,6 +731,8 @@ fun ListsScreen(
     val tabs = ListTab.entries
     val selectedTab = viewModel.selectedTab.coerceIn(0, tabs.lastIndex)
     val selectedList by viewModel.selectedList.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val copyIn by viewModel.copyIn.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     // Each list keeps its scroll position while switching sub-tabs.
@@ -673,6 +762,19 @@ fun ListsScreen(
 
     // Back closes the opened list first (system and predictive Back).
     BackHandler(enabled = selectedList != null) { viewModel.closeList() }
+
+    copyIn?.let { dialog ->
+        // A fresh choice and link for another list.
+        key(dialog.listId) {
+            CopyTitlesInDialog(
+                listName = dialog.listName,
+                running = dialog.running,
+                isOnline = isOnline,
+                onCopy = viewModel::copyTitlesIn,
+                onDismiss = viewModel::dismissCopyIn
+            )
+        }
+    }
 
     Scaffold(
         contentWindowInsets = ScreenInsets.content,
@@ -714,8 +816,10 @@ fun ListsScreen(
                     itemsState = itemsState,
                     gridState = listGrid,
                     isShareList = openList.id == defaultShareId,
+                    isOnline = isOnline,
                     onTitleClick = onTitleClick,
                     onRemove = { viewModel.removeFromList(it) },
+                    onCopyIn = { viewModel.showCopyIn(openList) },
                     onMakeShareList = { viewModel.setDefaultShareList(openList, makeDefault = true) },
                     onRetry = { viewModel.loadListItems(openList.id) },
                     onRefresh = { viewModel.loadListItems(openList.id, refresh = true) }
@@ -725,6 +829,7 @@ fun ListsScreen(
                     viewModel = viewModel,
                     tabs = tabs,
                     selectedTab = selectedTab,
+                    isOnline = isOnline,
                     watchGrid = watchGrid,
                     seenGrid = seenGrid,
                     ratedGrid = ratedGrid,
@@ -743,6 +848,7 @@ private fun ListTabs(
     viewModel: ListsViewModel,
     tabs: List<ListTab>,
     selectedTab: Int,
+    isOnline: Boolean,
     watchGrid: LazyGridState,
     seenGrid: LazyGridState,
     ratedGrid: LazyGridState,
@@ -822,6 +928,7 @@ private fun ListTabs(
                     onLoadMore = { viewModel.loadReviews() },
                     onRefresh = { viewModel.loadReviews(refresh = true) },
                     onRetry = { viewModel.retryReviews() },
+                    canChange = isOnline,
                     onEditReview = { titleId, content -> viewModel.editReview(titleId, content) },
                     onDeleteReview = { titleId -> viewModel.deleteReview(titleId) }
                 )
@@ -832,6 +939,7 @@ private fun ListTabs(
                 CustomListsTab(
                     state = state,
                     defaultShareId = defaultShareId,
+                    canChange = isOnline,
                     onOpen = { viewModel.openList(it) },
                     onCreate = { name, privacy -> viewModel.createList(name, privacy) },
                     onDelete = { viewModel.deleteList(it) },
@@ -1016,6 +1124,7 @@ private fun ReviewsList(
     onLoadMore: () -> Unit,
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
+    canChange: Boolean,
     onEditReview: (Long, String) -> Unit,
     onDeleteReview: (Long) -> Unit
 ) {
@@ -1062,6 +1171,7 @@ private fun ReviewsList(
                         ) { review ->
                             ReviewCard(
                                 review = review,
+                                canChange = canChange,
                                 onTitleClick = onTitleClick,
                                 onEditReview = onEditReview,
                                 onDeleteReview = onDeleteReview,
@@ -1089,6 +1199,7 @@ private fun ReviewsList(
 @Composable
 private fun ReviewCard(
     review: ReviewItem,
+    canChange: Boolean,
     onTitleClick: (Long) -> Unit,
     onEditReview: (Long, String) -> Unit,
     onDeleteReview: (Long) -> Unit,
@@ -1144,20 +1255,21 @@ private fun ReviewCard(
                             .weight(1f)
                             .semantics { heading() }
                     )
-                    IconButton(onClick = { showEditDialog = true }) {
+                    // Offline the buttons are greyed out (the disabled colour IconButton gives).
+                    IconButton(onClick = { showEditDialog = true }, enabled = canChange) {
                         Icon(
                             imageVector = Icons.Filled.Edit,
                             contentDescription = "Edit your review of $name",
                             modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = if (canChange) MaterialTheme.colorScheme.primary else LocalContentColor.current
                         )
                     }
-                    IconButton(onClick = { showDeleteConfirm = true }) {
+                    IconButton(onClick = { showDeleteConfirm = true }, enabled = canChange) {
                         Icon(
                             imageVector = Icons.Filled.Delete,
                             contentDescription = "Delete your review of $name",
                             modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.error
+                            tint = if (canChange) MaterialTheme.colorScheme.error else LocalContentColor.current
                         )
                     }
                 }
@@ -1188,6 +1300,7 @@ private fun ReviewCard(
         EditReviewDialog(
             currentContent = review.content.orEmpty(),
             titleName = name,
+            canSave = canChange,
             onDismiss = { showEditDialog = false },
             onSave = { newContent ->
                 onEditReview(titleInfo.id, newContent)
@@ -1202,11 +1315,14 @@ private fun ReviewCard(
             title = { Text("Delete review") },
             text = { Text("Delete your review of “$name”?") },
             confirmButton = {
-                TextButton(onClick = {
-                    onDeleteReview(titleInfo.id)
-                    showDeleteConfirm = false
-                }) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                TextButton(
+                    onClick = {
+                        onDeleteReview(titleInfo.id)
+                        showDeleteConfirm = false
+                    },
+                    enabled = canChange
+                ) {
+                    Text("Delete", color = if (canChange) MaterialTheme.colorScheme.error else LocalContentColor.current)
                 }
             },
             dismissButton = {
@@ -1220,6 +1336,7 @@ private fun ReviewCard(
 private fun EditReviewDialog(
     currentContent: String,
     titleName: String,
+    canSave: Boolean,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
@@ -1256,7 +1373,7 @@ private fun EditReviewDialog(
         confirmButton = {
             TextButton(
                 onClick = { onSave(text) },
-                enabled = text.isNotBlank() && text.length <= 5000
+                enabled = canSave && text.isNotBlank() && text.length <= 5000
             ) { Text("Save") }
         },
         dismissButton = {
@@ -1274,6 +1391,7 @@ private fun EditReviewDialog(
 private fun CustomListsTab(
     state: PageState<UserList>,
     defaultShareId: String?,
+    canChange: Boolean,
     onOpen: (UserList) -> Unit,
     onCreate: (String, String) -> Unit,
     onDelete: (UserList) -> Unit,
@@ -1286,6 +1404,7 @@ private fun CustomListsTab(
 
     if (showCreateDialog) {
         CreateListDialog(
+            canCreate = canChange,
             onDismiss = { showCreateDialog = false },
             onCreate = { name, privacy ->
                 onCreate(name, privacy)
@@ -1318,6 +1437,7 @@ private fun CustomListsTab(
                     item(key = "create", contentType = "create") {
                         OutlinedButton(
                             onClick = { showCreateDialog = true },
+                            enabled = canChange,
                             modifier = Modifier
                                 .widthIn(max = Dimens.MaxContentWidth)
                                 .fillMaxWidth(),
@@ -1361,6 +1481,7 @@ private fun CustomListsTab(
                         UserListRow(
                             list = list,
                             isDefaultShare = list.id == defaultShareId,
+                            canChange = canChange,
                             onClick = { onOpen(list) },
                             onDelete = { onDelete(list) },
                             onSetDefault = { makeDefault -> onSetDefault(list, makeDefault) },
@@ -1380,6 +1501,7 @@ private fun CustomListsTab(
 private fun UserListRow(
     list: UserList,
     isDefaultShare: Boolean,
+    canChange: Boolean,
     onClick: () -> Unit,
     onDelete: () -> Unit,
     onSetDefault: (Boolean) -> Unit,
@@ -1395,10 +1517,13 @@ private fun UserListRow(
             title = { Text("Delete list") },
             text = { Text("Delete “${list.nama}”? The titles in it stay on the site.") },
             confirmButton = {
-                TextButton(onClick = {
-                    showDeleteConfirm = false
-                    onDelete()
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    enabled = canChange
+                ) { Text("Delete", color = if (canChange) MaterialTheme.colorScheme.error else LocalContentColor.current) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
@@ -1409,6 +1534,7 @@ private fun UserListRow(
     if (showRenameDialog) {
         RenameListDialog(
             currentName = list.nama,
+            canRename = canChange,
             onDismiss = { showRenameDialog = false },
             onRename = { newName ->
                 onRename(newName)
@@ -1455,32 +1581,38 @@ private fun UserListRow(
                 )
             }
 
+            // Offline the buttons are greyed out (the disabled colour the buttons give).
             IconToggleButton(
                 checked = isDefaultShare,
-                onCheckedChange = onSetDefault
+                onCheckedChange = onSetDefault,
+                enabled = canChange
             ) {
                 Icon(
                     imageVector = if (isDefaultShare) Icons.Filled.Star else Icons.Outlined.StarOutline,
                     contentDescription = "Share list (the list Share adds titles to)",
-                    tint = if (isDefaultShare) StarGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = when {
+                        !canChange -> LocalContentColor.current
+                        isDefaultShare -> StarGold
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.size(22.dp)
                 )
             }
 
-            IconButton(onClick = { showRenameDialog = true }) {
+            IconButton(onClick = { showRenameDialog = true }, enabled = canChange) {
                 Icon(
                     imageVector = Icons.Filled.Edit,
                     contentDescription = "Rename ${list.nama}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (canChange) MaterialTheme.colorScheme.onSurfaceVariant else LocalContentColor.current,
                     modifier = Modifier.size(22.dp)
                 )
             }
 
-            IconButton(onClick = { showDeleteConfirm = true }) {
+            IconButton(onClick = { showDeleteConfirm = true }, enabled = canChange) {
                 Icon(
                     imageVector = Icons.Filled.Delete,
                     contentDescription = "Delete ${list.nama}",
-                    tint = MaterialTheme.colorScheme.error,
+                    tint = if (canChange) MaterialTheme.colorScheme.error else LocalContentColor.current,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1491,6 +1623,7 @@ private fun UserListRow(
 @Composable
 private fun RenameListDialog(
     currentName: String,
+    canRename: Boolean,
     onDismiss: () -> Unit,
     onRename: (String) -> Unit
 ) {
@@ -1511,7 +1644,7 @@ private fun RenameListDialog(
         confirmButton = {
             TextButton(
                 onClick = { onRename(name) },
-                enabled = name.isNotBlank() && name.trim() != currentName
+                enabled = canRename && name.isNotBlank() && name.trim() != currentName
             ) { Text("Rename") }
         },
         dismissButton = {
@@ -1523,6 +1656,7 @@ private fun RenameListDialog(
 /** New list: a name and who can see it (private unless the user picks otherwise). */
 @Composable
 private fun CreateListDialog(
+    canCreate: Boolean,
     onDismiss: () -> Unit,
     onCreate: (String, String) -> Unit
 ) {
@@ -1571,7 +1705,7 @@ private fun CreateListDialog(
         confirmButton = {
             TextButton(
                 onClick = { onCreate(name, privacy) },
-                enabled = name.isNotBlank()
+                enabled = canCreate && name.isNotBlank()
             ) { Text("Create") }
         },
         dismissButton = {
@@ -1586,7 +1720,9 @@ private fun CreateListDialog(
 
 /**
  * The titles of one custom list. A long press on a title (or TalkBack's "Remove from list"
- * action) offers to remove it; the removal can be undone from the Snackbar.
+ * action) offers to remove it; the removal can be undone from the Snackbar. Empty, it offers
+ * Copy titles in and (unless it is already) Make it my share list. Offline ([isOnline] false)
+ * nothing here can change the list: the buttons are greyed out and the TalkBack action is gone.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1595,8 +1731,10 @@ private fun ListDetail(
     itemsState: PageState<UserListItem>,
     gridState: LazyGridState,
     isShareList: Boolean,
+    isOnline: Boolean,
     onTitleClick: (Long) -> Unit,
     onRemove: (UserListItem) -> Unit,
+    onCopyIn: () -> Unit,
     onMakeShareList: () -> Unit,
     onRetry: () -> Unit,
     onRefresh: () -> Unit
@@ -1623,8 +1761,11 @@ private fun ListDetail(
                         title = "“${list.nama}” is empty",
                         message = "Star it as your share list, then tap Share list on a title's page. " +
                             "You can also copy in titles from your watchlist, seen list or another list.",
-                        actionLabel = if (isShareList) null else "Make it my share list",
-                        onAction = if (isShareList) null else onMakeShareList
+                        actionLabel = "Copy titles in",
+                        onAction = onCopyIn,
+                        secondaryActionLabel = if (isShareList) null else "Make it my share list",
+                        onSecondaryAction = if (isShareList) null else onMakeShareList,
+                        actionsEnabled = isOnline
                     )
                 } else {
                     LazyVerticalGrid(
@@ -1639,6 +1780,7 @@ private fun ListDetail(
                             ListItemCard(
                                 item = item,
                                 listName = list.nama,
+                                canRemove = isOnline,
                                 onOpen = { onTitleClick(item.id) },
                                 onRemove = { onRemove(item) }
                             )
@@ -1650,11 +1792,15 @@ private fun ListDetail(
     }
 }
 
-/** A title in a custom list: a tap opens it; a long press opens Open / Remove from “<list>”. */
+/**
+ * A title in a custom list: a tap opens it; a long press opens Open / Remove from “<list>”.
+ * Without [canRemove] (offline) Remove is greyed out and TalkBack doesn't offer it.
+ */
 @Composable
 private fun ListItemCard(
     item: UserListItem,
     listName: String,
+    canRemove: Boolean,
     onOpen: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -1666,12 +1812,16 @@ private fun ListItemCard(
             onClick = onOpen,
             onLongClick = { menuOpen = true },
             onLongClickLabel = "Show options",
-            customActions = listOf(
-                CustomAccessibilityAction("Remove from list") {
-                    onRemove()
-                    true
-                }
-            ),
+            customActions = if (canRemove) {
+                listOf(
+                    CustomAccessibilityAction("Remove from list") {
+                        onRemove()
+                        true
+                    }
+                )
+            } else {
+                emptyList()
+            },
             modifier = Modifier.fillMaxWidth()
         )
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -1686,6 +1836,7 @@ private fun ListItemCard(
             DropdownMenuItem(
                 text = { Text("Remove from “$listName”") },
                 leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, contentDescription = null) },
+                enabled = canRemove,
                 onClick = {
                     menuOpen = false
                     onRemove()
@@ -1693,4 +1844,126 @@ private fun ListItemCard(
             )
         }
     }
+}
+
+// ─────────────────────────────────────────────
+// Copy titles in (F10.6)
+// ─────────────────────────────────────────────
+
+/** Where Copy titles in takes the titles from. */
+private enum class CopyFrom(val label: String) {
+    WATCHLIST("From your watchlist"),
+    SEEN("From your seen list"),
+    LINK("From another list's link")
+}
+
+/**
+ * “Copy titles into “<list>””: from the user's watchlist, seen list or another list's link. The
+ * choice and the link survive rotation and process death. A link that isn't one is refused here
+ * ([ListCopy.parseLink]); only the list's hash goes to the site. While the copy runs, Copy shows
+ * progress and nothing can be changed; offline, Copy is greyed out.
+ */
+@Composable
+private fun CopyTitlesInDialog(
+    listName: String,
+    running: Boolean,
+    isOnline: Boolean,
+    onCopy: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var from by rememberSaveable { mutableStateOf(CopyFrom.WATCHLIST) }
+    var link by rememberSaveable { mutableStateOf("") }
+    var linkError by rememberSaveable { mutableStateOf<String?>(null) }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun submit() {
+        val source = when (from) {
+            CopyFrom.WATCHLIST -> ListCopy.WATCHLIST
+            CopyFrom.SEEN -> ListCopy.SEEN
+            CopyFrom.LINK -> when (val parsed = ListCopy.parseLink(link)) {
+                is ListCopy.Link.Hash -> parsed.hash
+                ListCopy.Link.Missing -> {
+                    linkError = ListCopy.MISSING_LINK
+                    return
+                }
+                ListCopy.Link.Invalid -> {
+                    linkError = ListCopy.INVALID_LINK
+                    return
+                }
+            }
+        }
+        keyboard?.hide()
+        onCopy(source)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Copy titles into “$listName”") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.selectableGroup()) {
+                    CopyFrom.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .selectable(
+                                    selected = from == option,
+                                    enabled = !running,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        from = option
+                                        linkError = null
+                                    }
+                                ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = from == option, onClick = null, enabled = !running)
+                            Spacer(Modifier.width(8.dp))
+                            Text(option.label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+                if (from == CopyFrom.LINK) {
+                    val error = linkError
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = link,
+                        onValueChange = {
+                            link = it
+                            linkError = null
+                        },
+                        label = { Text("List link") },
+                        placeholder = { Text("watchwhatwhere.com/list/…") },
+                        singleLine = true,
+                        enabled = !running,
+                        isError = error != null,
+                        supportingText = if (error != null) {
+                            {
+                                // Read out when it appears.
+                                Text(error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                            }
+                        } else {
+                            null
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { submit() }, enabled = isOnline && !running) {
+                if (running) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("Copy")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !running) { Text("Cancel") }
+        }
+    )
 }

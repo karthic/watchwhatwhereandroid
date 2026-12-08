@@ -63,7 +63,7 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 ### ⭐ Ratings, Reviews & Lists
 - **Your Tags** — Like or dislike a title, rate it with stars, add it to your watchlist, mark it as seen, or put it in your share list. Signed out, the buttons are there too and open sign-in (you come back to the same title).
 - **Reviews** — Write, edit and delete your own review of a title; report someone else's review, or hide a reviewer's reviews on this phone.
-- **My Lists** — Your Watchlist, Seen, Rated and Reviews tabs, plus your custom lists: create them (private, anyone with the link, or public), rename, delete, star one as your share list, and remove a title with a long press (or TalkBack's “Remove from list” action), with Undo.
+- **My Lists** — Your Watchlist, Seen, Rated and Reviews tabs, plus your custom lists: create them (private, anyone with the link, or public), rename, delete, star one as your share list, and remove a title with a long press (or TalkBack's “Remove from list” action), with Undo. An empty list offers to copy titles in from your watchlist, your seen list or another list's link. Changes need a connection: offline, those buttons are greyed out.
 - **Stays in Sync** — Changes made on one screen show on the others, and the lists keep their place when they reload.
 
 ### 👤 Account & Personalization
