@@ -335,8 +335,16 @@ fun NavHostController.navigateToPublicList(hash: String) = navigate(Screen.Publi
 
 fun NavHostController.navigateToProfile(hash: String) = navigate(Screen.PublicProfile.createRoute(hash))
 
-/** Edit profile on top of the current screen (once, however often it is tapped). */
-fun NavHostController.navigateToEditProfile() = navigate(Screen.EditProfile.route) { launchSingleTop = true }
+/**
+ * Edit profile: back to the one already open further down this tab's stack (its edits kept;
+ * e.g. Edit profile, See your public profile, Edit profile), else a new one on top (once,
+ * however often it is tapped).
+ */
+fun NavHostController.navigateToEditProfile() {
+    if (!popBackStack(Screen.EditProfile.route, inclusive = false)) {
+        navigate(Screen.EditProfile.route) { launchSingleTop = true }
+    }
+}
 
 /** Every bottom-bar destination (signed in or not). */
 private val TabRoutes = setOf(Screen.Home.route, Screen.Providers.route, Screen.Lists.route, Screen.Account.route, Screen.Login.route)
