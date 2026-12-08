@@ -258,7 +258,7 @@ No new UI apart from the texts above. The force-update screen still wins over ev
 - Re-evaluated after every config refresh (F1.1).
 - Accessibility: the banner is one container; “Update” and “Dismiss” are 48 dp targets; text wraps at large font sizes.
 - Unit test: `UpdateBanner.shouldShow(installed, latest, minVersion, dismissed)` truth table (equal versions, `-debug` suffix, lower, higher, dismissed same/different).
-- Owner note: `app.version` is `1.0.8` today, below the Android build `1.1.0`, so the banner stays hidden until the owner raises it at each release (§4 O6).
+- Owner note: `app.version` is `1.0.8` today, below the Android build `1.2.0`, so the banner stays hidden until the owner raises it at each release (§4 O6).
 
 ---
 
@@ -270,7 +270,7 @@ No new UI apart from the texts above. The force-update screen still wins over ev
 
 Screen (top app bar title “About & Legal”, back arrow “Back”), one scrolling column, max width `Dimens.MaxContentWidth`:
 
-1. Header (one merged accessibility node): the app icon (72 dp, decorative), “WatchWhatWhere” (headlineSmall), “Version <versionName> (<versionCode>)” (Android `BuildConfig`, e.g. “Version 1.1.0 (10)”; iPhone “Version 1.1.0 (42)”).
+1. Header (one merged accessibility node): the app icon (72 dp, decorative), “WatchWhatWhere” (headlineSmall), “Version <versionName> (<versionCode>)” (Android `BuildConfig`, e.g. “Version 1.2.0 (11)”; iPhone “Version 1.1.0 (42)”).
 2. Section heading “Data”:
    - a tappable block: the TMDB logo (content description “The Movie Database (TMDB)”, 16 dp high, aspect kept) above the notice, word for word: **“This product uses the TMDB API but is not endorsed or certified by TMDB.”** Tap opens `https://www.themoviedb.org` (Custom Tab); click label “Open themoviedb.org”.
    - text: “Movie and TV details and images include data from TMDB. Watch links lead to each streaming service's own site or app.”
@@ -1002,7 +1002,7 @@ The apps do not change the website, the database or the WebSocket server. These 
 | O3 (c4) | iPhone Apple Developer setup | Apple Developer Program, App ID with Sign In with Apple, distribution certificate and profiles, App Store Connect record and API key, the 9 GitHub secrets, a first “Run workflow” with upload. |
 | O4 (c6) | Sign in with Apple server side | Run the `users.provider` ALTER that allows `apple`; add `apple_team_id`, `apple_siwa_key_id`, `apple_siwa_key_path`, `apple_token_enc_key` to `db/config.php`; install the staged `apple-delete-2026-11-30` fix (token revocation, `@apple.user` placeholders); register the sending address for Apple's private relay. |
 | O5 (c18) | iPhone store listing | App Privacy answers (add the profile photo and room chat next round), optional final icon, and `app.ios.appStoreUrl` after the first release (raise `app.ios.minVersion` only after that). |
-| O6 (p2) | Keep the latest versions in `mobileconfig.json` | `app.version` = the latest Android `versionName` on Play (it is `1.0.8` today while the build is `1.1.0`, so the Android banner of F2 stays hidden until it is raised); `app.ios.latestVersion` likewise for the iPhone. |
+| O6 (p2) | Keep the latest versions in `mobileconfig.json` | `app.version` = the latest Android `versionName` on Play (it is `1.0.8` today while the build is `1.2.0`, so the Android banner of F2 stays hidden until it is raised); `app.ios.latestVersion` likewise for the iPhone. |
 | O7 (optional) | A server endpoint to report a room chat message or user | Today reports go through the contact page with copied details (F14.14). An endpoint (for example a `func=report` variant for rooms, or `rooms.php dowhat=report`) would let the apps send them directly. Not needed for this round. |
 | O8 (optional) | Correct the `rooms` block of `mobileconfig.json` | It differs from `ws_server.py`: `update_host_mode` takes `host_mode` (not `mode`); server `chat` has `time` (not `timestamp`) plus `client_id` and `picture`; `whisper` has `name`, `to_name`, `to_userid`, `time` (no `from_name`); `playback_control` has no `userid`; `hosts_update` sends `host_mode` and `message` (no `designated_hosts`); `room_state` has no `designated_hosts`; `video_loaded` also has `queue_index`; `members_list` also has `filter`; `updatemember` accepts only `ishost`, `ismod`, `ismember`; `createroom`/`updateroom` limit `nama` to 100 bytes, not characters; the `playback_control` note “Guests who are active host can also control” is wrong (a guest is never the active host). |
 | O9 (optional) | App Links | A `/.well-known/assetlinks.json` (and the iPhone's apple-app-site-association) would let shared `/list/…`, `/user/…` and `/rooms/…` links open in the apps. Not part of this round. |
