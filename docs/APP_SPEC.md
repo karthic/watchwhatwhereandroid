@@ -151,6 +151,7 @@ Adult content is never shown (Google Play policy; Android `AdultFilter`, iPhone 
 Bottom bar:
 - Signed out: **Home, Providers, Rooms, Sign in** (Rooms is new).
 - Signed in: **Home, Providers, Rooms, Lists, Account** (Rooms is new; five destinations, the Material maximum).
+- While Rooms is hidden (F14 status): **Home, Providers, Sign in** and **Home, Providers, Lists, Account**, as before this round.
 - Rooms tab: label “Rooms”, icon `Icons.Outlined.Groups` / selected `Icons.Filled.Groups`, route `rooms`. It is not a signed-in-only tab (guests can watch public rooms), so `forgetAccountScreens` keeps it, except that a Room screen joined with the old account is closed (F14.13).
 - The bottom bar is hidden on the Room screen (`room/{hash}`) only.
 
@@ -188,7 +189,7 @@ Shares use the system share sheet (Android `Intent.ACTION_SEND` with `EXTRA_TEXT
 ### 1.11 Tests and CI (Android)
 
 - Unit tests (app/src/test) for every parser, builder and decision this spec defines; the list is Appendix D. Existing tests stay green.
-- Instrumented smoke test (`SmokeTest`, runs against the live site): keep all six tests green. It may open the Rooms tab and wait for the list or its empty/error state; it must **not** open a room, request a guest token or open a WebSocket (that would put a guest into a live room). It must not sign in or change data.
+- Instrumented smoke test (`SmokeTest`, runs against the live site): keep all six tests green (the Rooms check is skipped while Rooms is hidden). It may open the Rooms tab and wait for the list or its empty/error state; it must **not** open a room, request a guest token or open a WebSocket (that would put a guest into a live room). It must not sign in or change data.
 - Keep the 16 KB page-size check, the signing checks and lint clean; no new compiler warnings.
 
 ### 1.12 Libraries
@@ -273,7 +274,7 @@ Screen (top app bar title “About & Legal”, back arrow “Back”), one scrol
 2. Section heading “Data”:
    - a tappable block: the TMDB logo (content description “The Movie Database (TMDB)”, 16 dp high, aspect kept) above the notice, word for word: **“This product uses the TMDB API but is not endorsed or certified by TMDB.”** Tap opens `https://www.themoviedb.org` (Custom Tab); click label “Open themoviedb.org”.
    - text: “Movie and TV details and images include data from TMDB. Watch links lead to each streaming service's own site or app.”
-3. Section heading “YouTube”:
+3. Section heading “YouTube” (only while Watch Rooms is switched on, F14 status):
    - text: “Watch Rooms play videos with YouTube API Services. By using YouTube features in this app you agree to the YouTube Terms of Service.”
    - link row “YouTube Terms of Service” → `https://www.youtube.com/t/terms`
    - link row “Google Privacy Policy” → `https://policies.google.com/privacy`
@@ -676,6 +677,8 @@ Unmatched entries have no title id, so the adult filter cannot apply. An entry i
 **Website reference**: nav “Rooms” (`index.php`), routes `/rooms` and `/rooms/<hash>` (`.htaccess`, `js/router.js`), pages `js/pages/rooms.js` (list, create) and `js/pages/room.js` (room client), REST `inputs/rooms.php`, live counts `inputs/room_counts.php`, YouTube helper `inputs/youtube.php`, WebSocket server `ws_server.py` (run by the server's process manager with `/usr/bin/python3`, websockets 15.0.1) behind Apache `RewriteRule ^websocket$ ws://127.0.0.1:8766/ [P,L]`. The `rooms` block of `mobileconfig.json` describes the protocol but differs from the server in places (Appendix B notes); **this spec follows `ws_server.py`**.
 **iPhone**: to build. **Android**: build (Rooms tab, routes `rooms` and `room/{hash}`).
 
+**Status (owner, 2026-12-07): hidden.** Android has the code, but switches it off with `Features.watchRooms = false`: no Rooms tab, no `rooms` or `room/{hash}` route, no “YouTube” section in About & Legal, and the smoke test's Rooms check is skipped. Its build package was stopped before its final checks; the state it reached is also on the branch `wip/android-rooms`. Reason: Rooms is the only place the app would play YouTube inside the app (trailers open in YouTube), and it has never been tried on a real phone. Switch it on only after the device checks below (F14.0) pass on a phone. The iPhone round does not build Rooms unless the owner asks for it.
+
 #### F14.0 Feasibility verdict: yes, without any server change
 
 A native app with the site's session cookie can list, create, join and use rooms exactly like the website:
@@ -1010,7 +1013,7 @@ The apps do not change the website, the database or the WebSocket server. These 
 | D1 | Both apps stay dark only; new screens use theme roles. | Existing design on both platforms (`Theme.kt`, `.preferredColorScheme(.dark)`). |
 | D2 | No App Links/universal links this round. | Needs files on the server (O9). |
 | D3 | A signed-out tap on a title action opens sign-in and returns to the title; the action is not done automatically afterwards. | Predictable; the tags load after sign-in and the user sees the state before acting. |
-| D4 | Rooms is a bottom-bar tab (5 tabs signed in, 4 signed out); Community Lists and Unmatched Titles are chips at the end of Home's browse row; Community Lists is also a Lists-tab action. | Rooms is in the website's main nav and `navigation.mainNav`; the other two are secondary on the website too (Lists in the header, Unmatched from the intro page). |
+| D4 | Rooms is a bottom-bar tab (5 tabs signed in, 4 signed out; hidden for now, F14 status); Community Lists and Unmatched Titles are chips at the end of Home's browse row; Community Lists is also a Lists-tab action. | Rooms is in the website's main nav and `navigation.mainNav`; the other two are secondary on the website too (Lists in the header, Unmatched from the intro page). |
 | D5 | New lists default to “Private (only you)”. | Privacy by default; Android and the iPhone repository already default to private (the website form defaults to Public). |
 | D6 | Removing a title from a list is immediate with Undo (additem + reorderlist), not a confirmation. | Matches the website (immediate ×) and the iPhone's swipe, and keeps the order on Undo. |
 | D7 | Reorder saves once, on “Done”. | One request; clear cancel; the website saves after each drop. |
