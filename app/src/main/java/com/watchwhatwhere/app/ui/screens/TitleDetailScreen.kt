@@ -131,7 +131,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -160,6 +159,27 @@ data class TitleDetailUiState(
 
 /** The signed-in user's actions on a title. */
 enum class TagAction { VOTE, WATCHLIST, SEEN, STAR, SHARE }
+
+/**
+ * Whose actions the title page offers (spec F4, §1.9): the signed-in user's, the signed-out
+ * buttons that open sign-in, or neither yet while the first session check runs for an account
+ * remembered on this phone (the bottom bar keeps the signed-in tabs then, and the action bar
+ * shows its progress until the answer).
+ */
+enum class TitleAccess {
+    SIGNED_IN,
+    CHECKING,
+    SIGNED_OUT;
+
+    companion object {
+        fun of(state: AuthState, rememberedUser: Boolean): TitleAccess = when (state) {
+            is AuthState.Authenticated -> SIGNED_IN
+            AuthState.Unauthenticated -> SIGNED_OUT
+            // With no account remembered the check can only end signed out: no need to wait.
+            AuthState.Unknown -> if (rememberedUser) CHECKING else SIGNED_OUT
+        }
+    }
+}
 
 /**
  * The action bar's model: the user's tags, or [requiresSignIn] when nobody is signed in (the
@@ -269,7 +289,7 @@ class TitleDetailViewModel @Inject constructor(
     private val repository: TitleRepository,
     private val profileRepository: ProfileRepository,
     private val configRepository: MobileConfigRepository,
-    authRepository: AuthRepository,
+    private val authRepository: AuthRepository,
     connectivity: NetworkStatus,
     private val hiddenReviewers: HiddenReviewers
 ) : ViewModel() {
@@ -295,13 +315,31 @@ class TitleDetailViewModel @Inject constructor(
         .map { (it as? AuthState.Authenticated)?.user }
         .stateIn(viewModelScope, SharingStarted.Eagerly, (authRepository.authState.value as? AuthState.Authenticated)?.user)
 
+    /** Signed in, signed out, or waiting for the first session check ([TitleAccess]). */
+    val access: StateFlow<TitleAccess> = authRepository.authState
+        .map { TitleAccess.of(it, authRepository.hasRememberedUser()) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            TitleAccess.of(authRepository.authState.value, authRepository.hasRememberedUser())
+        )
+
     val hiddenReviewAuthors: StateFlow<Set<String>> = hiddenReviewers.hidden
 
     private val _uiState = MutableStateFlow(TitleDetailUiState())
     val uiState: StateFlow<TitleDetailUiState> = _uiState.asStateFlow()
 
-    private val _tagState = MutableStateFlow(if (signedInUser.value == null) TagState.SignedOut else TagState(isLoading = false))
-    /** The action bar: the user's tags, or the signed-out buttons ([TagState.requiresSignIn]). */
+    private val _tagState = MutableStateFlow(
+        when (access.value) {
+            TitleAccess.SIGNED_IN -> TagState(isLoading = false)
+            TitleAccess.CHECKING -> TagState(isLoading = true)
+            TitleAccess.SIGNED_OUT -> TagState.SignedOut
+        }
+    )
+    /**
+     * The action bar: the user's tags, the signed-out buttons ([TagState.requiresSignIn]), or its
+     * progress while the first session check runs ([TitleAccess.CHECKING]).
+     */
     val tagState: StateFlow<TagState> = _tagState.asStateFlow()
 
     /** The user's streaming-service preferences (source -> "prio" | "hide"), refreshed from the site. */
@@ -347,10 +385,11 @@ class TitleDetailViewModel @Inject constructor(
         savedStateHandle.get<Long>(ARG_TITLE_ID)?.takeIf { it > 0 }?.let { load(it) }
 
         viewModelScope.launch {
-            // Signing in or out while the page is open (the first value is the current state).
-            signedInUser.map { it != null }.distinctUntilChanged().drop(1).collect { signedIn ->
-                _providerPrefs.value = prefsOf(signedInUser.value)
-                if (signedIn) {
+            // Signing in or out while the page is open, and the answer of the first session
+            // check (the first value is the current state).
+            access.drop(1).collect { now ->
+                _providerPrefs.value = prefsOf((authRepository.authState.value as? AuthState.Authenticated)?.user)
+                if (now != TitleAccess.SIGNED_OUT) {
                     if (currentTitleId > 0) loadTags()
                 } else {
                     tagsJob?.cancel()
@@ -480,10 +519,19 @@ class TitleDetailViewModel @Inject constructor(
     private fun loadTags() {
         val titleId = currentTitleId
         tagsJob?.cancel()
-        // Signed out: the buttons open sign-in; the site is not asked for tags.
-        if (signedInUser.value == null) {
-            _tagState.value = TagState.SignedOut
-            return
+        when (access.value) {
+            // Signed out: the buttons open sign-in; the site is not asked for tags.
+            TitleAccess.SIGNED_OUT -> {
+                _tagState.value = TagState.SignedOut
+                return
+            }
+            // The first session check is still out for a remembered account: progress until
+            // it answers (signed in: the tags load then; signed out: the sign-in buttons).
+            TitleAccess.CHECKING -> {
+                _tagState.value = TagState(isLoading = true)
+                return
+            }
+            TitleAccess.SIGNED_IN -> Unit
         }
         if (titleId <= 0) {
             _tagState.value = TagState(isLoading = false)
@@ -966,8 +1014,12 @@ private fun TitleDetailContent(
     val hiddenAuthors by viewModel.hiddenReviewAuthors.collectAsStateWithLifecycle()
     val confirmShareList by viewModel.confirmShareList.collectAsStateWithLifecycle()
     val report by viewModel.report.collectAsStateWithLifecycle()
+    val access by viewModel.access.collectAsStateWithLifecycle()
 
     val signedIn = user != null
+    // Known to be signed out: only then do the buttons offer sign-in (not while the first
+    // session check runs for a remembered account).
+    val signedOut = access == TitleAccess.SIGNED_OUT
     val listState = rememberLazyListState()
     val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
     // A review reported through the contact page (signed out, or one the site can't identify).
@@ -1030,8 +1082,9 @@ private fun TitleDetailContent(
             }
 
             // Ratings and lists: online only (the site must confirm every change). Signed out the
-            // buttons show too, and a tap opens sign-in (back here afterwards).
-            if (isOnline && (signedIn || onSignInClick != null)) {
+            // buttons show too, and a tap opens sign-in (back here afterwards); while the first
+            // session check runs for a remembered account, the bar shows progress until it answers.
+            if (isOnline && (!signedOut || onSignInClick != null)) {
                 item(key = "actions") {
                     TitleActionBar(
                         tagState = tagState,
@@ -1161,7 +1214,8 @@ private fun TitleDetailContent(
                 }
             }
 
-            // Always shown: signed out, "Write a review" opens sign-in.
+            // Always shown: signed out, "Write a review" opens sign-in (no button while the
+            // first session check runs).
             item(key = "reviews") {
                 ReviewsSection(
                     reviews = reviews,
@@ -1169,7 +1223,7 @@ private fun TitleDetailContent(
                     signedIn = signedIn,
                     canWrite = signedIn && isOnline,
                     onWrite = viewModel::openReviewEditor,
-                    onSignIn = onSignInClick,
+                    onSignIn = onSignInClick?.takeIf { signedOut },
                     onReport = { review ->
                         if (viewModel.canReportInApp(review)) {
                             viewModel.startReport(review)
@@ -1260,7 +1314,7 @@ private fun TitleDetailContent(
     reportTarget?.let { review ->
         ReportReviewDialog(
             review = review,
-            onSignIn = onSignInClick?.takeIf { !signedIn }?.let { signIn ->
+            onSignIn = onSignInClick?.takeIf { signedOut }?.let { signIn ->
                 {
                     reportTarget = null
                     signIn()
