@@ -9,6 +9,7 @@ object TestTags {
     const val HOME_SEARCH = "home_search"
     const val HOME_BROWSE_PREFIX = "home_browse_"      // + type key, e.g. home_browse_movie
     const val HOME_EXPLORE_LISTS = "home_explore_lists" // the Community Lists chip after the browse chips
+    const val HOME_EXPLORE_UNMATCHED = "home_explore_unmatched" // the Unmatched Titles chip after it
     const val TITLE_CARD = "title_card"                // every poster card in any list/grid/row
     const val BROWSE_SCREEN = "browse_screen"
     const val GENRE_CHIP_PREFIX = "genre_chip_"         // + genre name

@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -186,6 +187,7 @@ fun HomeScreen(
     onBrowseClick: (String) -> Unit,
     onSearchClick: () -> Unit,
     onCommunityListsClick: () -> Unit,
+    onUnmatchedClick: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -273,7 +275,8 @@ fun HomeScreen(
                             BrowseEntries(
                                 types = browseTypes,
                                 onBrowseClick = onBrowseClick,
-                                onCommunityListsClick = onCommunityListsClick
+                                onCommunityListsClick = onCommunityListsClick,
+                                onUnmatchedClick = onUnmatchedClick
                             )
                         }
                         items(
@@ -297,14 +300,16 @@ fun HomeScreen(
 
 /**
  * One chip per list type (tagged [TestTags.HOME_BROWSE_PREFIX] + type key) that opens Browse,
- * then “Community Lists” ([TestTags.HOME_EXPLORE_LISTS]), with an icon so it reads as a link to
- * another page rather than a list type.
+ * then “Community Lists” ([TestTags.HOME_EXPLORE_LISTS]) and “Unmatched Titles”
+ * ([TestTags.HOME_EXPLORE_UNMATCHED]), with icons so they read as links to other pages rather
+ * than list types.
  */
 @Composable
 private fun BrowseEntries(
     types: List<ContentType>,
     onBrowseClick: (String) -> Unit,
-    onCommunityListsClick: () -> Unit
+    onCommunityListsClick: () -> Unit,
+    onUnmatchedClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -331,6 +336,18 @@ private fun BrowseEntries(
                 )
             },
             modifier = Modifier.testTag(TestTags.HOME_EXPLORE_LISTS)
+        )
+        AssistChip(
+            onClick = onUnmatchedClick,
+            label = { Text("Unmatched Titles") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.TravelExplore,
+                    contentDescription = null,
+                    modifier = Modifier.size(AssistChipDefaults.IconSize)
+                )
+            },
+            modifier = Modifier.testTag(TestTags.HOME_EXPLORE_UNMATCHED)
         )
     }
 }

@@ -98,6 +98,7 @@ import com.watchwhatwhere.app.ui.screens.PublicProfileScreen
 import com.watchwhatwhere.app.ui.screens.PublicUserListScreen
 import com.watchwhatwhere.app.ui.screens.SearchScreen
 import com.watchwhatwhere.app.ui.screens.TitleDetailScreen
+import com.watchwhatwhere.app.ui.screens.UnmatchedScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -151,6 +152,8 @@ sealed class Screen(val route: String) {
     object PublicUserList : Screen("user/{hash}/{listType}") {
         fun createRoute(hash: String, type: PublicUserListType) = "user/${Uri.encode(hash)}/${type.key}"
     }
+    /** Unmatched titles: watch links not matched to a title yet (spec F13). */
+    object Unmatched : Screen("unmatched")
     /**
      * Edit profile (spec F12.2): signed in only. Opened from the Account tab, from the user's own
      * public profile and from the Lists tab's “Your watch/seen list is private”, so it can be on
@@ -549,7 +552,8 @@ private fun AppNavHost(
                 onTitleClick = { navController.navigateToTitle(it) },
                 onBrowseClick = { type -> navController.navigate(Screen.Browse.createRoute(type)) },
                 onSearchClick = { navController.navigate(Screen.Search.route) },
-                onCommunityListsClick = { navController.navigate(Screen.CommunityLists.route) }
+                onCommunityListsClick = { navController.navigate(Screen.CommunityLists.route) },
+                onUnmatchedClick = { navController.navigate(Screen.Unmatched.route) }
             )
         }
 
@@ -679,6 +683,10 @@ private fun AppNavHost(
 
         composable(Screen.ProviderPrefs.route) {
             ProviderPrefsScreen(onBackClick = { navController.popBackStack() })
+        }
+
+        composable(Screen.Unmatched.route) {
+            UnmatchedScreen(onBackClick = { navController.popBackStack() })
         }
 
         // Other people's lists (spec F11): no sign-in needed, opened from the tab they're in.

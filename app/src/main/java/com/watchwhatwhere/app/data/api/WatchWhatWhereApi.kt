@@ -230,4 +230,18 @@ interface WatchWhatWhereApi {
     suspend fun getProviderInfo(
         @Path("source") source: String
     ): Response<ResponseBody>
+
+    // ─────────────────────────────────────────────
+    // Unmatched titles (GET /jsonc/unmatched/{offset}, static files)
+    // ─────────────────────────────────────────────
+
+    /**
+     * Watch links not matched to a title yet (spec F13), from [offset] (0, 100, 200...): a JSON
+     * array of up to 100 {title, releasedate, source, pageurl, actors, description, imageurl,
+     * viewcost}; HTTP 404 past the end.
+     */
+    @GET("jsonc/unmatched/{offset}")
+    suspend fun getUnmatched(
+        @Path("offset") offset: Int
+    ): Response<ResponseBody>
 }
