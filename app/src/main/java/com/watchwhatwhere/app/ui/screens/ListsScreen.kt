@@ -3,6 +3,8 @@ package com.watchwhatwhere.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,13 +13,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -25,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -38,22 +42,37 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RateReview
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
@@ -68,6 +87,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,30 +96,46 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -107,13 +143,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.ProfileTitleItem
+import com.watchwhatwhere.app.data.model.PublicUserListType
 import com.watchwhatwhere.app.data.model.ReviewItem
+import com.watchwhatwhere.app.data.model.UserInfo
 import com.watchwhatwhere.app.data.model.UserList
 import com.watchwhatwhere.app.data.model.UserListItem
 import com.watchwhatwhere.app.data.net.NetworkStatus
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.ListCopy
+import com.watchwhatwhere.app.data.repository.ListLinks
 import com.watchwhatwhere.app.data.repository.ListOrder
+import com.watchwhatwhere.app.data.repository.ListPrivacy
+import com.watchwhatwhere.app.data.repository.ListShare
 import com.watchwhatwhere.app.data.repository.Paginator
 import com.watchwhatwhere.app.data.repository.PagingState
 import com.watchwhatwhere.app.data.repository.ProfileChange
@@ -128,6 +169,7 @@ import com.watchwhatwhere.app.ui.components.PosterCard
 import com.watchwhatwhere.app.ui.components.PosterGridColumns
 import com.watchwhatwhere.app.ui.components.PosterImage
 import com.watchwhatwhere.app.ui.components.getErrorMessage
+import com.watchwhatwhere.app.ui.shareLink
 import com.watchwhatwhere.app.ui.theme.Dimens
 import com.watchwhatwhere.app.ui.theme.PosterScrim
 import com.watchwhatwhere.app.ui.theme.ScreenInsets
@@ -142,6 +184,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -192,6 +235,32 @@ class ListsMessage(val text: String, val actionLabel: String? = null, val onActi
  */
 data class CopyInDialog(val listId: String, val listName: String, val running: Boolean = false)
 
+/** The dialogs about one of the lists (spec F10.3-F10.5), opened from its menu or its page. */
+enum class ListDialogKind {
+    /** “Who can see “<list>”?” */
+    PRIVACY,
+
+    /** ““<list>” is private”: Share link on a private list. */
+    PRIVATE_SHARE,
+    RENAME,
+
+    /** “Empty “<list>”?” */
+    EMPTY,
+    DELETE
+}
+
+/** An open list dialog: which one, and the id of the list it is about (kept when the system closes the app). */
+data class ListDialog(val kind: ListDialogKind, val listId: String)
+
+/** An open list dialog with its list (only while that list is loaded). */
+data class ListDialogTarget(val kind: ListDialogKind, val list: UserList)
+
+/**
+ * Reorder mode of the open list (spec F10.7): [ids], the titles in the order being edited (kept
+ * when the system closes the app), and whether the new order is being saved.
+ */
+data class ReorderState(val listId: String, val ids: List<Long>, val saving: Boolean = false)
+
 @OptIn(FlowPreview::class)
 @HiltViewModel
 class ListsViewModel @Inject constructor(
@@ -206,6 +275,11 @@ class ListsViewModel @Inject constructor(
      * without one (spec §1.4), the same as the title page's actions.
      */
     val isOnline: StateFlow<Boolean> = connectivity.isOnline
+
+    /** The signed-in user: their hash and watch/seen list privacy, for sharing those lists (F11.6). */
+    val currentUser: StateFlow<UserInfo?> = authRepository.authState
+        .map { (it as? AuthState.Authenticated)?.user }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, (authRepository.authState.value as? AuthState.Authenticated)?.user)
 
     // Watchlist, Seen, Rated and Reviews are paged with the shared Paginator (no duplicates,
     // a failed page can be retried, the end comes from the site's hasMore).
@@ -262,6 +336,20 @@ class ListsViewModel @Inject constructor(
     val copyIn: StateFlow<CopyInDialog?> = _copyIn.asStateFlow()
     private var copyJob: Job? = null
 
+    private val _dialog = MutableStateFlow(restoreDialog())
+
+    /** The open list dialog with its list, or null (none, or its list isn't loaded yet). */
+    val dialog: StateFlow<ListDialogTarget?> = combine(_dialog, _userLists, _selectedList) { open, lists, shown ->
+        open ?: return@combine null
+        val list = shown?.takeIf { it.id == open.listId } ?: lists.items.firstOrNull { it.id == open.listId }
+        list?.let { ListDialogTarget(open.kind, it) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _reorder = MutableStateFlow(restoreReorder())
+
+    /** Reorder mode (of the list in [ReorderState.listId]), or null. */
+    val reorder: StateFlow<ReorderState?> = _reorder.asStateFlow()
+
     /** Every title id of the open list in the site's order, the ones not shown included. */
     private var listOrder: List<Long> = emptyList()
 
@@ -314,6 +402,7 @@ class ListsViewModel @Inject constructor(
         _userLists.value = PageState()
         copyJob?.cancel()
         setCopyIn(null)
+        setDialog(null)
         closeList()
         stale.clear()
         changesSeen = profileRepository.changes.value
@@ -437,6 +526,8 @@ class ListsViewModel @Inject constructor(
                 onSuccess = { fetched ->
                     val lists = fetched.distinctBy { it.id }
                     _userLists.value = PageState(items = lists, loaded = true)
+                    // A dialog about a list that is gone (deleted on the website meanwhile) closes.
+                    _dialog.value?.let { open -> if (lists.none { it.id == open.listId }) setDialog(null) }
                     // Reopen the list that was open (after the system closed the app), or close
                     // one that no longer exists.
                     val openId = _selectedList.value?.id ?: savedStateHandle.get<String>(KEY_LIST)
@@ -475,6 +566,7 @@ class ListsViewModel @Inject constructor(
         savedStateHandle.remove<String>(KEY_LIST)
         _selectedListItems.value = PageState()
         listOrder = emptyList()
+        setReorder(null)
     }
 
     fun loadListItems(listId: String, refresh: Boolean = false) {
@@ -611,6 +703,188 @@ class ListsViewModel @Inject constructor(
         }
     }
 
+    // ── Dialogs about a list (F10.3-F10.5) ───────────────────────────────
+
+    /** Open [kind] for [list] (one dialog at a time). */
+    fun openDialog(kind: ListDialogKind, list: UserList) {
+        setDialog(ListDialog(kind, list.id))
+    }
+
+    fun dismissDialog() {
+        setDialog(null)
+    }
+
+    private fun setDialog(dialog: ListDialog?) {
+        _dialog.value = dialog
+        if (dialog == null) savedStateHandle.remove<String>(KEY_DIALOG)
+        else savedStateHandle[KEY_DIALOG] = dialog.kind.name + ":" + dialog.listId
+    }
+
+    private fun restoreDialog(): ListDialog? {
+        val saved = savedStateHandle.get<String>(KEY_DIALOG) ?: return null
+        val kind = ListDialogKind.entries.firstOrNull { it.name == saved.substringBefore(':') } ?: return null
+        val listId = saved.substringAfter(':', "").takeIf { it.isNotEmpty() } ?: return null
+        return ListDialog(kind, listId)
+    }
+
+    /** Show [text] in a Snackbar (e.g. why a list's link can't be shared yet). */
+    fun showMessage(text: String) {
+        say(text)
+    }
+
+    /**
+     * Change who can see [list] ([ListPrivacy]): the dialog closes, the site is asked, and a
+     * Snackbar says who can see it now, or why it couldn't be changed.
+     */
+    fun changePrivacy(list: UserList, privacy: String) {
+        setDialog(null)
+        if (privacy !in ListPrivacy.VALUES || ListPrivacy.of(list.privacy) == privacy) return
+        viewModelScope.launch {
+            profileRepository.updatePrivacy(list.id, privacy)
+                .onSuccess {
+                    ownChangeApplied(ProfileChange.LISTS)
+                    updateList(list.id) { it.copy(privacy = privacy) }
+                    say(ListPrivacy.savedText(privacy, list.nama))
+                    if (_userLists.value.loaded) loadUserLists(refresh = true)
+                }
+                .onFailure { say("${ListPrivacy.CHANGE_FAILED} ${it.userMessage()}") }
+        }
+    }
+
+    /** Remove every title from [list] (Empty list); the list itself stays. */
+    fun clearList(list: UserList) {
+        setDialog(null)
+        viewModelScope.launch {
+            profileRepository.clearList(list.id)
+                .onSuccess {
+                    ownChangeApplied(ProfileChange.LISTS)
+                    if (_selectedList.value?.id == list.id) {
+                        listItemsJob?.cancel()
+                        _selectedListItems.value = PageState(loaded = true)
+                        listOrder = emptyList()
+                        setReorder(null)
+                    }
+                    say("“${list.nama}” is now empty.")
+                }
+                .onFailure { say("Couldn't empty the list. ${it.userMessage()}") }
+        }
+    }
+
+    /** [change] applied to the list [listId] where it is shown (My Lists and the open list). */
+    private fun updateList(listId: String, change: (UserList) -> UserList) {
+        val lists = _userLists.value
+        if (lists.items.any { it.id == listId }) {
+            _userLists.value = lists.copy(items = lists.items.map { if (it.id == listId) change(it) else it })
+        }
+        _selectedList.value?.takeIf { it.id == listId }?.let { _selectedList.value = change(it) }
+    }
+
+    // ── Reorder (F10.7) ─────────────────────────────────────────────────
+
+    /** The open list's titles in the order being edited (titles added or gone meanwhile included). */
+    fun reorderRows(state: ReorderState, items: List<UserListItem>): List<UserListItem> {
+        val byId = items.associateBy { it.id }
+        return ListOrder.reconcile(state.ids, items.map { it.id }).mapNotNull { byId[it] }
+    }
+
+    /** Reorder the open list (two titles or more). */
+    fun startReorder() {
+        val list = _selectedList.value ?: return
+        val ids = _selectedListItems.value.items.map { it.id }
+        if (ids.size < 2) return
+        setReorder(ReorderState(list.id, ids))
+    }
+
+    /** Move the title at [from] to [to] (indexes of the rows shown in Reorder). */
+    fun moveInReorder(from: Int, to: Int) {
+        val state = _reorder.value?.takeUnless { it.saving } ?: return
+        val current = ListOrder.reconcile(state.ids, _selectedListItems.value.items.map { it.id })
+        setReorder(state.copy(ids = ListOrder.moved(current, from, to)))
+    }
+
+    /** Move one title to the top, up, down or to the bottom (its menu and TalkBack's actions). */
+    fun moveTitle(titleId: Long, move: ListOrder.Move) {
+        val state = _reorder.value?.takeUnless { it.saving } ?: return
+        val current = ListOrder.reconcile(state.ids, _selectedListItems.value.items.map { it.id })
+        val index = current.indexOf(titleId)
+        val target = ListOrder.targetOf(index, current.size, move) ?: return
+        setReorder(state.copy(ids = ListOrder.moved(current, index, target)))
+    }
+
+    /** The order in Reorder differs from the list's. */
+    fun reorderChanged(state: ReorderState, items: List<UserListItem>): Boolean {
+        val shown = items.map { it.id }
+        return ListOrder.reconcile(state.ids, shown) != shown
+    }
+
+    /** Leave Reorder without saving (not while the new order is being saved). */
+    fun cancelReorder() {
+        if (_reorder.value?.saving == true) return
+        setReorder(null)
+    }
+
+    /**
+     * Done: send the new order once (the titles shown, then the hidden ones in their old
+     * relative order). Saved: back to the grid in that order, “Order saved.”. Failed: Reorder
+     * stays, with Retry. An unchanged order just leaves Reorder.
+     */
+    fun saveReorder() {
+        val state = _reorder.value ?: return
+        if (state.saving) return
+        val list = _selectedList.value?.takeIf { it.id == state.listId } ?: return
+        val shown = _selectedListItems.value.items.map { it.id }
+        val ordered = ListOrder.reconcile(state.ids, shown)
+        if (ordered == shown) {
+            setReorder(null)
+            return
+        }
+        val order = ListOrder.reorderToSend(ordered, listOrder.ifEmpty { shown })
+        _reorder.value = state.copy(ids = ordered, saving = true)
+        viewModelScope.launch {
+            profileRepository.reorderList(list.id, order)
+                .onSuccess {
+                    ownChangeApplied(ProfileChange.LISTS)
+                    if (_selectedList.value?.id == list.id) {
+                        val current = _selectedListItems.value
+                        val byId = current.items.associateBy { it.id }
+                        _selectedListItems.value = current.copy(
+                            items = ListOrder.reconcile(ordered, current.items.map { it.id }).mapNotNull { byId[it] }
+                        )
+                        listOrder = order
+                    }
+                    if (_reorder.value?.listId == list.id) setReorder(null)
+                    say("Order saved.")
+                }
+                .onFailure { e ->
+                    _reorder.value?.takeIf { it.listId == list.id }?.let { _reorder.value = it.copy(saving = false) }
+                    _message.value = ListsMessage(
+                        text = "Couldn't save the new order. ${e.userMessage()}",
+                        actionLabel = "Retry",
+                        onAction = { saveReorder() }
+                    )
+                }
+        }
+    }
+
+    private fun setReorder(state: ReorderState?) {
+        _reorder.value = state
+        if (state == null) {
+            savedStateHandle.remove<String>(KEY_REORDER_LIST)
+            savedStateHandle.remove<LongArray>(KEY_REORDER_IDS)
+        } else {
+            savedStateHandle[KEY_REORDER_LIST] = state.listId
+            savedStateHandle[KEY_REORDER_IDS] = state.ids.toLongArray()
+        }
+    }
+
+    private fun restoreReorder(): ReorderState? {
+        val listId = savedStateHandle.get<String>(KEY_REORDER_LIST) ?: return null
+        val ids = savedStateHandle.get<LongArray>(KEY_REORDER_IDS)?.toList() ?: return null
+        return ReorderState(listId, ids)
+    }
+
+    // ── Create, rename, delete ──────────────────────────────────────────
+
     /** New lists are private unless the user chooses otherwise. */
     fun createList(name: String, privacy: String = "private") {
         viewModelScope.launch {
@@ -630,6 +904,7 @@ class ListsViewModel @Inject constructor(
                 .onSuccess {
                     ownChangeApplied(ProfileChange.LISTS)
                     if (_selectedList.value?.id == list.id) closeList()
+                    if (_dialog.value?.listId == list.id) setDialog(null)
                     say("Deleted “${list.nama}”.")
                     loadUserLists(refresh = true)
                 }
@@ -693,6 +968,9 @@ class ListsViewModel @Inject constructor(
         const val KEY_LIST = "lists_open"
         const val KEY_COPY_LIST = "lists_copy_in"
         const val KEY_COPY_NAME = "lists_copy_in_name"
+        const val KEY_DIALOG = "lists_dialog"
+        const val KEY_REORDER_LIST = "lists_reorder"
+        const val KEY_REORDER_IDS = "lists_reorder_ids"
         const val CHANGE_QUIET_MS = 300L
     }
 }
@@ -709,31 +987,35 @@ private enum class ListTab(val label: String) {
     LISTS("Lists")
 }
 
-/** The site's list privacy values and how they read. */
-private val PrivacyOptions = listOf(
-    "private" to "Private (only you)",
-    "link" to "Anyone with the link",
-    "public" to "Public"
-)
-
-private fun privacyLabel(privacy: String?): String = when (privacy) {
-    "link" -> "Anyone with the link"
-    "public" -> "Public"
-    else -> "Private"
-}
-
+/**
+ * My Lists: the Watchlist, Seen, Rated, Reviews and Lists sub-tabs, one custom list's titles,
+ * and Reorder of that list. Its top bar opens Community Lists ([onCommunityListsClick]) and, on
+ * the Watchlist and Seen sub-tabs, shares the user's own list (spec F11.6); a custom list's bar
+ * and menus share its link, change who can see it, rename, copy titles in, reorder, empty and
+ * delete it (spec F10). [onOpenPublicList] opens a list's public page by its hash;
+ * [onEditProfile] is where the user makes their watch or seen list public.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ListsScreen(
     onTitleClick: (Long) -> Unit,
+    onCommunityListsClick: () -> Unit,
+    onOpenPublicList: (String) -> Unit,
+    onEditProfile: () -> Unit,
     viewModel: ListsViewModel = hiltViewModel()
 ) {
     val tabs = ListTab.entries
     val selectedTab = viewModel.selectedTab.coerceIn(0, tabs.lastIndex)
     val selectedList by viewModel.selectedList.collectAsStateWithLifecycle()
+    val itemsState by viewModel.selectedListItems.collectAsStateWithLifecycle()
+    val defaultShareId by viewModel.defaultShareListId.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val copyIn by viewModel.copyIn.collectAsStateWithLifecycle()
+    val dialog by viewModel.dialog.collectAsStateWithLifecycle()
+    val reorder by viewModel.reorder.collectAsStateWithLifecycle()
+    val user by viewModel.currentUser.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     // Each list keeps its scroll position while switching sub-tabs.
     val watchGrid = rememberLazyGridState()
@@ -741,6 +1023,7 @@ fun ListsScreen(
     val ratedGrid = rememberLazyGridState()
     val listGrid = rememberLazyGridState()
     val reviewsList = rememberLazyListState()
+    val reorderList = rememberLazyListState()
 
     // Again for another account (everything was dropped) while the screen stays on.
     val account by viewModel.account.collectAsStateWithLifecycle()
@@ -760,15 +1043,51 @@ fun ListsScreen(
         }
     }
 
-    // Back closes the opened list first (system and predictive Back).
-    BackHandler(enabled = selectedList != null) { viewModel.closeList() }
+    val openList = selectedList
+    // Reorder of the open list (it survives rotation and the system closing the app).
+    val reordering = reorder?.takeIf { it.listId == openList?.id }
+    val reorderChanged = reordering != null && viewModel.reorderChanged(reordering, itemsState.items)
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
+    // "Your watch list is private" / "Your seen list is private" (the list's key), or null.
+    var ownListPrivate by rememberSaveable { mutableStateOf<String?>(null) }
 
-    copyIn?.let { dialog ->
+    // Back leaves Reorder first (asking when the order changed), then closes the opened list
+    // (system and predictive Back).
+    BackHandler(enabled = openList != null) {
+        when {
+            reordering == null -> viewModel.closeList()
+            reordering.saving -> Unit
+            reorderChanged -> confirmDiscard = true
+            else -> viewModel.cancelReorder()
+        }
+    }
+
+    // Share link: the share sheet for a link or public list; a private one explains first.
+    val shareList: (UserList) -> Unit = { list ->
+        when (val share = ListShare.decide(list.privacy, list.hash)) {
+            is ListShare.Send -> context.shareLink(share.url, ListLinks.subject(list.nama))
+            ListShare.Private -> viewModel.openDialog(ListDialogKind.PRIVATE_SHARE, list)
+            ListShare.NoLink -> viewModel.showMessage(ListShare.NO_LINK)
+        }
+    }
+
+    // The user's own watch list or seen list (F11.6): shared when public, else explained.
+    val shareOwnList: (PublicUserListType) -> Unit = { type ->
+        val me = user
+        val hash = me?.hash
+        if (me != null && hash != null) {
+            val isPrivate = if (type == PublicUserListType.WATCHLIST) me.watchPrivate else me.seenPrivate
+            if (isPrivate) ownListPrivate = type.key
+            else context.shareLink(ListLinks.userList(hash, type), ListLinks.userListSubject(me.name, type))
+        }
+    }
+
+    copyIn?.let { open ->
         // A fresh choice and link for another list.
-        key(dialog.listId) {
+        key(open.listId) {
             CopyTitlesInDialog(
-                listName = dialog.listName,
-                running = dialog.running,
+                listName = open.listName,
+                running = open.running,
                 isOnline = isOnline,
                 onCopy = viewModel::copyTitlesIn,
                 onDismiss = viewModel::dismissCopyIn
@@ -776,30 +1095,107 @@ fun ListsScreen(
         }
     }
 
+    dialog?.let { target ->
+        // Fresh fields for another list or dialog.
+        key(target.kind, target.list.id) {
+            ListDialogs(
+                target = target,
+                canChange = isOnline,
+                onPrivacy = { privacy -> viewModel.changePrivacy(target.list, privacy) },
+                onWhoCanSee = { viewModel.openDialog(ListDialogKind.PRIVACY, target.list) },
+                onRename = { name ->
+                    viewModel.dismissDialog()
+                    viewModel.renameList(target.list, name)
+                },
+                onEmpty = { viewModel.clearList(target.list) },
+                onDelete = {
+                    viewModel.dismissDialog()
+                    viewModel.deleteList(target.list)
+                },
+                onDismiss = viewModel::dismissDialog
+            )
+        }
+    }
+
+    ownListPrivate?.let { PublicUserListType.fromKey(it) }?.let { type ->
+        OwnListPrivateDialog(
+            type = type,
+            onEditProfile = {
+                ownListPrivate = null
+                onEditProfile()
+            },
+            onDismiss = { ownListPrivate = null }
+        )
+    }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard the new order?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDiscard = false
+                        viewModel.cancelReorder()
+                    }
+                ) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") }
+            }
+        )
+    }
+
     Scaffold(
         contentWindowInsets = ScreenInsets.content,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = selectedList?.nama ?: "My Lists",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    if (selectedList != null) {
-                        IconButton(onClick = { viewModel.closeList() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to your lists")
-                        }
-                    }
-                },
-                windowInsets = ScreenInsets.topBar,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+            when {
+                openList != null && reordering != null -> ReorderTopBar(
+                    saving = reordering.saving,
+                    canSave = !reorderChanged || isOnline,
+                    onCancel = { if (reorderChanged) confirmDiscard = true else viewModel.cancelReorder() },
+                    onDone = viewModel::saveReorder
                 )
-            )
+                openList != null -> ListDetailTopBar(
+                    list = openList,
+                    titleCount = itemsState.items.size,
+                    loaded = itemsState.loaded,
+                    isShareList = openList.id == defaultShareId,
+                    canChange = isOnline,
+                    onBack = viewModel::closeList,
+                    onShare = { shareList(openList) },
+                    onDialog = { kind -> viewModel.openDialog(kind, openList) },
+                    onCopyIn = { viewModel.showCopyIn(openList) },
+                    onReorder = viewModel::startReorder,
+                    onOpenPublicPage = { hash -> onOpenPublicList(hash) },
+                    onUseAsShareList = { use -> viewModel.setDefaultShareList(openList, makeDefault = use) }
+                )
+                else -> TopAppBar(
+                    title = { Text(text = "My Lists", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    actions = {
+                        val ownType = when (tabs[selectedTab]) {
+                            ListTab.WATCHLIST -> PublicUserListType.WATCHLIST
+                            ListTab.SEEN -> PublicUserListType.SEENLIST
+                            else -> null
+                        }
+                        if (ownType != null && user?.hash != null) {
+                            IconButton(onClick = { shareOwnList(ownType) }) {
+                                Icon(
+                                    Icons.Filled.Share,
+                                    contentDescription = if (ownType == PublicUserListType.WATCHLIST) "Share your watch list"
+                                        else "Share your seen list"
+                                )
+                            }
+                        }
+                        IconButton(onClick = onCommunityListsClick) {
+                            Icon(Icons.Outlined.Public, contentDescription = "Community Lists")
+                        }
+                    },
+                    windowInsets = ScreenInsets.topBar,
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                )
+            }
         }
     ) { paddingValues ->
         Column(
@@ -807,11 +1203,16 @@ fun ListsScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            val openList = selectedList
-            if (openList != null) {
-                val itemsState by viewModel.selectedListItems.collectAsStateWithLifecycle()
-                val defaultShareId by viewModel.defaultShareListId.collectAsStateWithLifecycle()
-                ListDetail(
+            when {
+                openList != null && reordering != null -> ReorderTitles(
+                    rows = viewModel.reorderRows(reordering, itemsState.items),
+                    loading = itemsState.isLoading,
+                    saving = reordering.saving,
+                    listState = reorderList,
+                    onMove = viewModel::moveInReorder,
+                    onMoveTitle = viewModel::moveTitle
+                )
+                openList != null -> ListDetail(
                     list = openList,
                     itemsState = itemsState,
                     gridState = listGrid,
@@ -824,8 +1225,7 @@ fun ListsScreen(
                     onRetry = { viewModel.loadListItems(openList.id) },
                     onRefresh = { viewModel.loadListItems(openList.id, refresh = true) }
                 )
-            } else {
-                ListTabs(
+                else -> ListTabs(
                     viewModel = viewModel,
                     tabs = tabs,
                     selectedTab = selectedTab,
@@ -834,7 +1234,8 @@ fun ListsScreen(
                     seenGrid = seenGrid,
                     ratedGrid = ratedGrid,
                     reviewsList = reviewsList,
-                    onTitleClick = onTitleClick
+                    onTitleClick = onTitleClick,
+                    onShareList = shareList
                 )
             }
         }
@@ -853,7 +1254,8 @@ private fun ListTabs(
     seenGrid: LazyGridState,
     ratedGrid: LazyGridState,
     reviewsList: LazyListState,
-    onTitleClick: (Long) -> Unit
+    onTitleClick: (Long) -> Unit,
+    onShareList: (UserList) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryScrollableTabRow(
@@ -942,8 +1344,9 @@ private fun ListTabs(
                     canChange = isOnline,
                     onOpen = { viewModel.openList(it) },
                     onCreate = { name, privacy -> viewModel.createList(name, privacy) },
-                    onDelete = { viewModel.deleteList(it) },
-                    onRename = { list, name -> viewModel.renameList(list, name) },
+                    onShare = onShareList,
+                    onDialog = { list, kind -> viewModel.openDialog(kind, list) },
+                    onCopyIn = { viewModel.showCopyIn(it) },
                     onSetDefault = { list, makeDefault -> viewModel.setDefaultShareList(list, makeDefault) },
                     onRefresh = { viewModel.loadUserLists(refresh = true) },
                     onRetry = { viewModel.loadUserLists() }
@@ -1394,8 +1797,9 @@ private fun CustomListsTab(
     canChange: Boolean,
     onOpen: (UserList) -> Unit,
     onCreate: (String, String) -> Unit,
-    onDelete: (UserList) -> Unit,
-    onRename: (UserList, String) -> Unit,
+    onShare: (UserList) -> Unit,
+    onDialog: (UserList, ListDialogKind) -> Unit,
+    onCopyIn: (UserList) -> Unit,
     onSetDefault: (UserList, Boolean) -> Unit,
     onRefresh: () -> Unit,
     onRetry: () -> Unit
@@ -1483,9 +1887,10 @@ private fun CustomListsTab(
                             isDefaultShare = list.id == defaultShareId,
                             canChange = canChange,
                             onClick = { onOpen(list) },
-                            onDelete = { onDelete(list) },
                             onSetDefault = { makeDefault -> onSetDefault(list, makeDefault) },
-                            onRename = { newName -> onRename(list, newName) },
+                            onShare = { onShare(list) },
+                            onDialog = { kind -> onDialog(list, kind) },
+                            onCopyIn = { onCopyIn(list) },
                             modifier = Modifier
                                 .widthIn(max = Dimens.MaxContentWidth)
                                 .fillMaxWidth()
@@ -1497,51 +1902,25 @@ private fun CustomListsTab(
     }
 }
 
+/**
+ * One of the user's lists: a tap opens it; the star makes it the share list; ⋮ has Share
+ * link…, Who can see it…, Rename…, Copy titles in…, Empty list… and Delete list… (spec F10.3).
+ * Offline ([canChange] false) everything that changes the list is greyed out; Share link still
+ * works (it changes nothing).
+ */
 @Composable
 private fun UserListRow(
     list: UserList,
     isDefaultShare: Boolean,
     canChange: Boolean,
     onClick: () -> Unit,
-    onDelete: () -> Unit,
     onSetDefault: (Boolean) -> Unit,
-    onRename: (String) -> Unit,
+    onShare: () -> Unit,
+    onDialog: (ListDialogKind) -> Unit,
+    onCopyIn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
-    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
-
-    if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Delete list") },
-            text = { Text("Delete “${list.nama}”? The titles in it stay on the site.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirm = false
-                        onDelete()
-                    },
-                    enabled = canChange
-                ) { Text("Delete", color = if (canChange) MaterialTheme.colorScheme.error else LocalContentColor.current) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showRenameDialog) {
-        RenameListDialog(
-            currentName = list.nama,
-            canRename = canChange,
-            onDismiss = { showRenameDialog = false },
-            onRename = { newName ->
-                onRename(newName)
-                showRenameDialog = false
-            }
-        )
-    }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
 
     Card(
         modifier = modifier,
@@ -1575,7 +1954,8 @@ private fun UserListRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (isDefaultShare) "${privacyLabel(list.privacy)} · Share list" else privacyLabel(list.privacy),
+                    text = if (isDefaultShare) "${ListPrivacy.rowLabel(list.privacy)} · Share list"
+                        else ListPrivacy.rowLabel(list.privacy),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1599,25 +1979,218 @@ private fun UserListRow(
                 )
             }
 
-            IconButton(onClick = { showRenameDialog = true }, enabled = canChange) {
-                Icon(
-                    imageVector = Icons.Filled.Edit,
-                    contentDescription = "Rename ${list.nama}",
-                    tint = if (canChange) MaterialTheme.colorScheme.onSurfaceVariant else LocalContentColor.current,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            IconButton(onClick = { showDeleteConfirm = true }, enabled = canChange) {
-                Icon(
-                    imageVector = Icons.Filled.Delete,
-                    contentDescription = "Delete ${list.nama}",
-                    tint = if (canChange) MaterialTheme.colorScheme.error else LocalContentColor.current,
-                    modifier = Modifier.size(22.dp)
-                )
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "More options for “${list.nama}”",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    ListMenuItem("Share link…", Icons.Filled.Share) {
+                        menuOpen = false
+                        onShare()
+                    }
+                    ListMenuItem("Who can see it…", Icons.Outlined.Lock, enabled = canChange) {
+                        menuOpen = false
+                        onDialog(ListDialogKind.PRIVACY)
+                    }
+                    ListMenuItem("Rename…", Icons.Filled.Edit, enabled = canChange) {
+                        menuOpen = false
+                        onDialog(ListDialogKind.RENAME)
+                    }
+                    ListMenuItem("Copy titles in…", Icons.Outlined.ContentCopy, enabled = canChange) {
+                        menuOpen = false
+                        onCopyIn()
+                    }
+                    ListMenuItem("Empty list…", Icons.Outlined.DeleteSweep, enabled = canChange) {
+                        menuOpen = false
+                        onDialog(ListDialogKind.EMPTY)
+                    }
+                    ListMenuItem("Delete list…", Icons.Filled.Delete, enabled = canChange, destructive = true) {
+                        menuOpen = false
+                        onDialog(ListDialogKind.DELETE)
+                    }
+                }
             }
         }
     }
+}
+
+/** A menu item with a decorative leading icon (red for [destructive], greyed out when not [enabled]). */
+@Composable
+private fun ListMenuItem(
+    text: String,
+    icon: ImageVector,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val tint = if (destructive && enabled) MaterialTheme.colorScheme.error else LocalContentColor.current
+    DropdownMenuItem(
+        text = { Text(text, color = if (destructive && enabled) MaterialTheme.colorScheme.error else Color.Unspecified) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = tint) },
+        enabled = enabled,
+        onClick = onClick
+    )
+}
+
+/**
+ * The dialogs about one list ([target]): who can see it, the private-list explanation of Share
+ * link, rename, empty and delete. Offline ([canChange] false) their confirm buttons are greyed
+ * out.
+ */
+@Composable
+private fun ListDialogs(
+    target: ListDialogTarget,
+    canChange: Boolean,
+    onPrivacy: (String) -> Unit,
+    onWhoCanSee: () -> Unit,
+    onRename: (String) -> Unit,
+    onEmpty: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val list = target.list
+    when (target.kind) {
+        ListDialogKind.PRIVACY -> PrivacyDialog(
+            list = list,
+            canSave = canChange,
+            onSave = onPrivacy,
+            onDismiss = onDismiss
+        )
+        ListDialogKind.PRIVATE_SHARE -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("“${list.nama}” is private") },
+            text = { Text("Only you can see it. Change who can see it to share the link.") },
+            confirmButton = {
+                TextButton(onClick = onWhoCanSee, enabled = canChange) { Text("Who can see it…") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        )
+        ListDialogKind.RENAME -> RenameListDialog(
+            currentName = list.nama,
+            canRename = canChange,
+            onDismiss = onDismiss,
+            onRename = onRename
+        )
+        ListDialogKind.EMPTY -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Empty “${list.nama}”?") },
+            text = { Text("All titles are removed from the list. The list itself stays.") },
+            confirmButton = {
+                TextButton(onClick = onEmpty, enabled = canChange) {
+                    Text("Empty", color = if (canChange) MaterialTheme.colorScheme.error else LocalContentColor.current)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        )
+        ListDialogKind.DELETE -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Delete list") },
+            text = { Text("Delete “${list.nama}”? The titles in it stay on the site.") },
+            confirmButton = {
+                TextButton(onClick = onDelete, enabled = canChange) {
+                    Text("Delete", color = if (canChange) MaterialTheme.colorScheme.error else LocalContentColor.current)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+/**
+ * “Who can see “<list>”?” (spec F10.4): Private (only you), Anyone with the link, Public, each
+ * with what it means. Save is enabled once another option is chosen (and online); the choice
+ * survives rotation and the system closing the app.
+ */
+@Composable
+private fun PrivacyDialog(
+    list: UserList,
+    canSave: Boolean,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val current = ListPrivacy.of(list.privacy)
+    var privacy by rememberSaveable { mutableStateOf(current) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Who can see “${list.nama}”?") },
+        text = {
+            Column(
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .selectableGroup()
+            ) {
+                ListPrivacy.VALUES.forEach { value ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .selectable(
+                                selected = privacy == value,
+                                onClick = { privacy = value },
+                                role = Role.RadioButton
+                            )
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = privacy == value, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(ListPrivacy.optionLabel(value), style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                ListPrivacy.optionText(value),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(privacy) }, enabled = canSave && privacy != current) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+/**
+ * “Your watch list is private” / “Your seen list is private” (spec F11.6): its link would only
+ * say “This list is private”; Edit profile is where it is made public.
+ */
+@Composable
+private fun OwnListPrivateDialog(
+    type: PublicUserListType,
+    onEditProfile: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (type == PublicUserListType.WATCHLIST) "Your watch list is private" else "Your seen list is private")
+        },
+        text = {
+            Text("People who open the link see “This list is private”. Make it public in Edit profile to share it.")
+        },
+        confirmButton = {
+            TextButton(onClick = onEditProfile) { Text("Edit profile") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -1661,13 +2234,13 @@ private fun CreateListDialog(
     onCreate: (String, String) -> Unit
 ) {
     var name by rememberSaveable { mutableStateOf("") }
-    var privacy by rememberSaveable { mutableStateOf("private") }
+    var privacy by rememberSaveable { mutableStateOf(ListPrivacy.PRIVATE) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Create new list") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -1682,7 +2255,7 @@ private fun CreateListDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Column(Modifier.selectableGroup()) {
-                    PrivacyOptions.forEach { (value, label) ->
+                    ListPrivacy.VALUES.forEach { value ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1696,7 +2269,7 @@ private fun CreateListDialog(
                         ) {
                             RadioButton(selected = privacy == value, onClick = null)
                             Spacer(Modifier.width(8.dp))
-                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                            Text(ListPrivacy.optionLabel(value), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -1843,6 +2416,416 @@ private fun ListItemCard(
                 }
             )
         }
+    }
+}
+
+/**
+ * The top bar of an open list: Back, its name, Share link and ⋮ More options (spec F10.3):
+ * Who can see it…, Rename…, Copy titles in…, Reorder (two titles or more), Empty list… (one or
+ * more), Open public page (link and public lists), Delete list… and the checkable Use as share
+ * list. Offline ([canChange] false) the ones that change the list are greyed out.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ListDetailTopBar(
+    list: UserList,
+    titleCount: Int,
+    loaded: Boolean,
+    isShareList: Boolean,
+    canChange: Boolean,
+    onBack: () -> Unit,
+    onShare: () -> Unit,
+    onDialog: (ListDialogKind) -> Unit,
+    onCopyIn: () -> Unit,
+    onReorder: () -> Unit,
+    onOpenPublicPage: (String) -> Unit,
+    onUseAsShareList: (Boolean) -> Unit
+) {
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    val publicHash = list.hash?.takeIf { ListLinks.isHash(it) && ListPrivacy.canShare(list.privacy) }
+    TopAppBar(
+        title = { Text(text = list.nama, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        navigationIcon = {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to your lists")
+            }
+        },
+        actions = {
+            IconButton(onClick = onShare) {
+                Icon(Icons.Filled.Share, contentDescription = "Share link")
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More options")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    ListMenuItem("Who can see it…", Icons.Outlined.Lock, enabled = canChange) {
+                        menuOpen = false
+                        onDialog(ListDialogKind.PRIVACY)
+                    }
+                    ListMenuItem("Rename…", Icons.Filled.Edit, enabled = canChange) {
+                        menuOpen = false
+                        onDialog(ListDialogKind.RENAME)
+                    }
+                    ListMenuItem("Copy titles in…", Icons.Outlined.ContentCopy, enabled = canChange) {
+                        menuOpen = false
+                        onCopyIn()
+                    }
+                    if (loaded && titleCount >= 2) {
+                        ListMenuItem("Reorder", Icons.Filled.SwapVert, enabled = canChange) {
+                            menuOpen = false
+                            onReorder()
+                        }
+                    }
+                    if (loaded && titleCount >= 1) {
+                        ListMenuItem("Empty list…", Icons.Outlined.DeleteSweep, enabled = canChange) {
+                            menuOpen = false
+                            onDialog(ListDialogKind.EMPTY)
+                        }
+                    }
+                    if (publicHash != null) {
+                        ListMenuItem("Open public page", Icons.Outlined.Public) {
+                            menuOpen = false
+                            onOpenPublicPage(publicHash)
+                        }
+                    }
+                    ListMenuItem("Delete list…", Icons.Filled.Delete, enabled = canChange, destructive = true) {
+                        menuOpen = false
+                        onDialog(ListDialogKind.DELETE)
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Use as share list") },
+                        trailingIcon = { Checkbox(checked = isShareList, onCheckedChange = null, enabled = canChange) },
+                        enabled = canChange,
+                        onClick = {
+                            menuOpen = false
+                            onUseAsShareList(!isShareList)
+                        },
+                        modifier = Modifier.semantics {
+                            role = Role.Checkbox
+                            toggleableState = ToggleableState(isShareList)
+                        }
+                    )
+                }
+            }
+        },
+        windowInsets = ScreenInsets.topBar,
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+    )
+}
+
+/** Reorder's top bar: ✕ Cancel, “Reorder”, and Done (progress while the order is saved). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReorderTopBar(
+    saving: Boolean,
+    canSave: Boolean,
+    onCancel: () -> Unit,
+    onDone: () -> Unit
+) {
+    TopAppBar(
+        title = { Text(text = "Reorder", modifier = Modifier.semantics { heading() }) },
+        navigationIcon = {
+            IconButton(onClick = onCancel, enabled = !saving) {
+                Icon(Icons.Filled.Close, contentDescription = "Cancel")
+            }
+        },
+        actions = {
+            if (saving) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = "Saving the new order" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                }
+            } else {
+                TextButton(onClick = onDone, enabled = canSave) { Text("Done") }
+            }
+        },
+        windowInsets = ScreenInsets.topBar,
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+    )
+}
+
+// ─────────────────────────────────────────────
+// Reorder (F10.7)
+// ─────────────────────────────────────────────
+
+/**
+ * Reorder: one row per title with a drag handle, its poster, name and year, and ⋮ with Move to
+ * top, Move up, Move down and Move to bottom (also TalkBack actions on the row). Rows swap as the
+ * dragged row passes their middle, and the list scrolls while the row is held near its top or
+ * bottom edge. Nothing can be moved while the order is being saved.
+ */
+@Composable
+private fun ReorderTitles(
+    rows: List<UserListItem>,
+    loading: Boolean,
+    saving: Boolean,
+    listState: LazyListState,
+    onMove: (Int, Int) -> Unit,
+    onMoveTitle: (Long, ListOrder.Move) -> Unit
+) {
+    if (loading) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+    val currentOnMove by rememberUpdatedState(onMove)
+    val dragState = remember(listState) { ReorderDragState(listState) { from, to -> currentOnMove(from, to) } }
+    val density = LocalDensity.current
+    val edge = with(density) { 56.dp.toPx() }
+    val maxStep = with(density) { 12.dp.toPx() }
+
+    // While a row is held near an edge, the list scrolls under it (one step a frame).
+    LaunchedEffect(dragState, dragState.isDragging) {
+        if (!dragState.isDragging) return@LaunchedEffect
+        while (true) {
+            withFrameNanos { }
+            val step = dragState.autoScrollStep(edge, maxStep)
+            if (step != 0f) {
+                listState.scrollBy(step)
+                dragState.swapIfNeeded()
+            }
+        }
+    }
+    // A save started mid-drag ends the drag.
+    LaunchedEffect(saving) { if (saving) dragState.end() }
+
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        itemsIndexed(rows, key = { _, item -> item.id }, contentType = { _, _ -> "reorder" }) { index, item ->
+            val dragging = dragState.draggingKey == item.id
+            ReorderRow(
+                item = item,
+                index = index,
+                count = rows.size,
+                enabled = !saving,
+                dragging = dragging,
+                dragHandle = Modifier.pointerInput(item.id, saving) {
+                    if (!saving) {
+                        detectDragGestures(
+                            onDragStart = { dragState.start(item.id) },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                dragState.drag(amount.y)
+                            },
+                            onDragEnd = { dragState.end() },
+                            onDragCancel = { dragState.end() }
+                        )
+                    }
+                },
+                onMove = { move -> onMoveTitle(item.id, move) },
+                modifier = (
+                    if (dragging) {
+                        Modifier
+                            .zIndex(1f)
+                            .graphicsLayer { translationY = dragState.translation }
+                    } else {
+                        Modifier.animateItem()
+                    }
+                    )
+                    .widthIn(max = Dimens.MaxContentWidth)
+                    .fillMaxWidth()
+            )
+        }
+    }
+}
+
+/** One title in Reorder (min 64 dp; grows with the font size). */
+@Composable
+private fun ReorderRow(
+    item: UserListItem,
+    index: Int,
+    count: Int,
+    enabled: Boolean,
+    dragging: Boolean,
+    dragHandle: Modifier,
+    onMove: (ListOrder.Move) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    val title = item.nama?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown"
+    val year = item.startYear?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+    val moves = ListOrder.Move.entries.filter { ListOrder.targetOf(index, count, it) != null }
+    Surface(
+        modifier = modifier.padding(horizontal = Dimens.ScreenPadding, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = if (dragging) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer,
+        shadowElevation = if (dragging) 8.dp else 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 64.dp)
+                .padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = dragHandle
+                    .size(48.dp)
+                    .semantics { contentDescription = "Drag to move “$title”" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.DragHandle,
+                    contentDescription = null,
+                    tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else LocalContentColor.current.copy(alpha = 0.38f)
+                )
+            }
+            PosterImage(
+                url = item.posterUrl,
+                modifier = Modifier
+                    .padding(vertical = 2.dp)
+                    .width(40.dp)
+                    .height(60.dp)
+                    .clip(RoundedCornerShape(4.dp))
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp)
+                    // TalkBack: the name and year, with the moves as actions.
+                    .semantics(mergeDescendants = true) {
+                        if (enabled) {
+                            customActions = moves.map { move ->
+                                CustomAccessibilityAction(move.label) {
+                                    onMove(move)
+                                    true
+                                }
+                            }
+                        }
+                    }
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (year != null) {
+                    Text(
+                        text = year,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }, enabled = enabled) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Move options for “$title”")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    ListOrder.Move.entries.forEach { move ->
+                        ListMenuItem(move.label, moveIcon(move), enabled = move in moves) {
+                            menuOpen = false
+                            onMove(move)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun moveIcon(move: ListOrder.Move): ImageVector = when (move) {
+    ListOrder.Move.TOP -> Icons.Filled.VerticalAlignTop
+    ListOrder.Move.UP -> Icons.Filled.KeyboardArrowUp
+    ListOrder.Move.DOWN -> Icons.Filled.KeyboardArrowDown
+    ListOrder.Move.BOTTOM -> Icons.Filled.VerticalAlignBottom
+}
+
+/**
+ * Dragging a row of a LazyColumn by its handle. The dragged row is drawn [translation] away from
+ * its place in the list, so it follows the finger; when its middle passes over another row, the
+ * two swap ([onMove] with their indexes). A swap waits until the previous one is laid out, so a
+ * burst of touch events can't swap a row back. The row is kept inside the list while held.
+ */
+@Stable
+private class ReorderDragState(
+    private val listState: LazyListState,
+    private val onMove: (from: Int, to: Int) -> Unit
+) {
+    var draggingKey by mutableStateOf<Long?>(null)
+        private set
+
+    val isDragging: Boolean get() = draggingKey != null
+
+    /** The row's offset in the list when the drag started, and how far the finger has moved since. */
+    private var startOffset = 0
+    private var delta by mutableFloatStateOf(0f)
+    private var expectedIndex = -1
+
+    private fun dragged(): LazyListItemInfo? {
+        val key = draggingKey ?: return null
+        return listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+    }
+
+    /** How far the dragged row is drawn from its place in the list. */
+    val translation: Float
+        get() = dragged()?.let { startOffset + delta - it.offset } ?: 0f
+
+    fun start(key: Long) {
+        val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return
+        draggingKey = key
+        expectedIndex = row.index
+        startOffset = row.offset
+        delta = 0f
+    }
+
+    fun drag(dy: Float) {
+        val row = dragged() ?: return
+        val layout = listState.layoutInfo
+        val top = (startOffset + delta + dy).coerceIn(
+            layout.viewportStartOffset - row.size / 2f,
+            layout.viewportEndOffset - row.size / 2f
+        )
+        delta = top - startOffset
+        swapIfNeeded()
+    }
+
+    fun swapIfNeeded() {
+        val row = dragged() ?: return
+        if (row.index != expectedIndex) return
+        val middle = startOffset + delta + row.size / 2f
+        val target = listState.layoutInfo.visibleItemsInfo.firstOrNull {
+            it.key != row.key && it.key is Long && middle >= it.offset && middle < it.offset + it.size
+        } ?: return
+        // Moving the first visible row would otherwise scroll the list along with it.
+        if (row.index == listState.firstVisibleItemIndex || target.index == listState.firstVisibleItemIndex) {
+            listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+        }
+        expectedIndex = target.index
+        onMove(row.index, target.index)
+    }
+
+    /** Pixels to scroll the list this frame: up to [maxStep] when the row is within [edge] of an end. */
+    fun autoScrollStep(edge: Float, maxStep: Float): Float {
+        val row = dragged() ?: return 0f
+        val layout = listState.layoutInfo
+        val top = startOffset + delta
+        val bottom = top + row.size
+        val start = layout.viewportStartOffset + edge
+        val end = layout.viewportEndOffset - edge
+        return when {
+            top < start -> -maxStep * ((start - top) / edge).coerceIn(0f, 1f)
+            bottom > end -> maxStep * ((bottom - end) / edge).coerceIn(0f, 1f)
+            else -> 0f
+        }
+    }
+
+    fun end() {
+        draggingKey = null
+        delta = 0f
+        expectedIndex = -1
     }
 }
 

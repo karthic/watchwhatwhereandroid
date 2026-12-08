@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,7 +77,9 @@ fun AccountScreen(
     onHelp: () -> Unit,
     onPrivacy: () -> Unit,
     onTerms: () -> Unit,
-    onAbout: () -> Unit
+    onAbout: () -> Unit,
+    /** Opens the user's own public profile; null when the site hasn't sent the account's hash. */
+    onPublicProfile: (() -> Unit)?
 ) {
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -147,6 +150,9 @@ fun AccountScreen(
                 }
                 Spacer(Modifier.height(24.dp))
 
+                if (onPublicProfile != null) {
+                    AccountRow(Icons.Outlined.Person, "Your public profile", "What others see", onClick = onPublicProfile)
+                }
                 AccountRow(Icons.Filled.Tv, "Streaming services", "Choose the services you use", onClick = onProviderPrefsClick)
                 AccountRow(Icons.AutoMirrored.Filled.Help, "Help and contact", null, external = true, onClick = onHelp)
                 AccountRow(Icons.Filled.Policy, "Privacy policy", null, external = true, onClick = onPrivacy)

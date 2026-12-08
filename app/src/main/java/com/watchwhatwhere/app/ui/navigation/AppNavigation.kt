@@ -68,6 +68,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.watchwhatwhere.app.BuildConfig
 import com.watchwhatwhere.app.data.model.AuthState
+import com.watchwhatwhere.app.data.model.PublicUserListType
 import com.watchwhatwhere.app.data.net.ConnectivityObserver
 import com.watchwhatwhere.app.data.repository.AuthRepository
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
@@ -83,6 +84,7 @@ import com.watchwhatwhere.app.ui.screens.AboutScreen
 import com.watchwhatwhere.app.ui.screens.AccountScreen
 import com.watchwhatwhere.app.ui.screens.ArtistScreen
 import com.watchwhatwhere.app.ui.screens.BrowseScreen
+import com.watchwhatwhere.app.ui.screens.CommunityListsScreen
 import com.watchwhatwhere.app.ui.screens.ForceUpdateScreen
 import com.watchwhatwhere.app.ui.screens.HomeScreen
 import com.watchwhatwhere.app.ui.screens.ListsScreen
@@ -90,6 +92,9 @@ import com.watchwhatwhere.app.ui.screens.LoginScreen
 import com.watchwhatwhere.app.ui.screens.ProductionCompanyScreen
 import com.watchwhatwhere.app.ui.screens.ProviderPrefsScreen
 import com.watchwhatwhere.app.ui.screens.ProvidersScreen
+import com.watchwhatwhere.app.ui.screens.PublicListScreen
+import com.watchwhatwhere.app.ui.screens.PublicProfileScreen
+import com.watchwhatwhere.app.ui.screens.PublicUserListScreen
 import com.watchwhatwhere.app.ui.screens.SearchScreen
 import com.watchwhatwhere.app.ui.screens.TitleDetailScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -131,6 +136,20 @@ sealed class Screen(val route: String) {
     object Providers : Screen("providers")
     /** About & Legal (app version, TMDB attribution, legal pages): signed in or not. */
     object About : Screen("about")
+    /** Community Lists: everyone's public lists (spec F11.2). */
+    object CommunityLists : Screen("community_lists")
+    /** A list's page by its hash (spec F11.3). */
+    object PublicList : Screen("list/{hash}") {
+        fun createRoute(hash: String) = "list/${Uri.encode(hash)}"
+    }
+    /** A member's public profile by their hash (spec F11.4). */
+    object PublicProfile : Screen("user/{hash}") {
+        fun createRoute(hash: String) = "user/${Uri.encode(hash)}"
+    }
+    /** A member's public watch list or seen list (spec F11.5). */
+    object PublicUserList : Screen("user/{hash}/{listType}") {
+        fun createRoute(hash: String, type: PublicUserListType) = "user/${Uri.encode(hash)}/${type.key}"
+    }
 }
 
 private data class Tab(
@@ -304,6 +323,10 @@ class AppNavigationViewModel @Inject constructor(
 fun NavHostController.navigateToTitle(titleId: Long) = navigate(Screen.TitleDetail.createRoute(titleId))
 
 fun NavHostController.navigateToArtist(artistId: Long) = navigate(Screen.Artist.createRoute(artistId))
+
+fun NavHostController.navigateToPublicList(hash: String) = navigate(Screen.PublicList.createRoute(hash))
+
+fun NavHostController.navigateToProfile(hash: String) = navigate(Screen.PublicProfile.createRoute(hash))
 
 /** Every bottom-bar destination (signed in or not). */
 private val TabRoutes = setOf(Screen.Home.route, Screen.Providers.route, Screen.Lists.route, Screen.Account.route, Screen.Login.route)
@@ -507,7 +530,8 @@ private fun AppNavHost(
             HomeScreen(
                 onTitleClick = { navController.navigateToTitle(it) },
                 onBrowseClick = { type -> navController.navigate(Screen.Browse.createRoute(type)) },
-                onSearchClick = { navController.navigate(Screen.Search.route) }
+                onSearchClick = { navController.navigate(Screen.Search.route) },
+                onCommunityListsClick = { navController.navigate(Screen.CommunityLists.route) }
             )
         }
 
@@ -538,7 +562,12 @@ private fun AppNavHost(
         // app was killed) they wait for it; only a known signed-out state sends to Sign in.
         composable(Screen.Lists.route) { entry ->
             when (authState) {
-                is AuthState.Authenticated -> ListsScreen(onTitleClick = { navController.navigateToTitle(it) })
+                is AuthState.Authenticated -> ListsScreen(
+                    onTitleClick = { navController.navigateToTitle(it) },
+                    onCommunityListsClick = { navController.navigate(Screen.CommunityLists.route) },
+                    onOpenPublicList = { navController.navigateToPublicList(it) },
+                    onEditProfile = { openWeb(SiteLinks.profile) }
+                )
                 AuthState.Unknown -> SessionCheckProgress()
                 AuthState.Unauthenticated -> RedirectToSignIn(navController, entry)
             }
@@ -557,7 +586,8 @@ private fun AppNavHost(
                     onHelp = { openWeb(SiteLinks.contact) },
                     onPrivacy = { openWeb(SiteLinks.privacy) },
                     onTerms = { openWeb(SiteLinks.terms) },
-                    onAbout = { navController.navigate(Screen.About.route) }
+                    onAbout = { navController.navigate(Screen.About.route) },
+                    onPublicProfile = state.user.hash?.let { hash -> { navController.navigateToProfile(hash) } }
                 )
                 AuthState.Unknown -> SessionCheckProgress()
                 AuthState.Unauthenticated -> RedirectToSignIn(navController, entry)
@@ -630,6 +660,53 @@ private fun AppNavHost(
 
         composable(Screen.ProviderPrefs.route) {
             ProviderPrefsScreen(onBackClick = { navController.popBackStack() })
+        }
+
+        // Other people's lists (spec F11): no sign-in needed, opened from the tab they're in.
+        composable(Screen.CommunityLists.route) {
+            CommunityListsScreen(
+                onListClick = { navController.navigateToPublicList(it) },
+                onOwnerClick = { navController.navigateToProfile(it) },
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.PublicList.route,
+            arguments = listOf(navArgument("hash") { type = NavType.StringType })
+        ) {
+            PublicListScreen(
+                onTitleClick = { navController.navigateToTitle(it) },
+                onOwnerClick = { navController.navigateToProfile(it) },
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.PublicProfile.route,
+            arguments = listOf(navArgument("hash") { type = NavType.StringType })
+        ) {
+            PublicProfileScreen(
+                onUserListClick = { hash, type -> navController.navigate(Screen.PublicUserList.createRoute(hash, type)) },
+                onListClick = { navController.navigateToPublicList(it) },
+                // The website's profile page, where the name, photo and list privacy are set.
+                onEditProfile = { openWeb(SiteLinks.profile) },
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.PublicUserList.route,
+            arguments = listOf(
+                navArgument("hash") { type = NavType.StringType },
+                navArgument("listType") { type = NavType.StringType }
+            )
+        ) {
+            PublicUserListScreen(
+                onTitleClick = { navController.navigateToTitle(it) },
+                onOwnerClick = { navController.navigateToProfile(it) },
+                onBackClick = { navController.popBackStack() }
+            )
         }
     }
 }

@@ -219,8 +219,9 @@ fun TitleCard(
     )
 }
 
+/** The “FREE” poster badge (TalkBack hears “free” from the card it is on, not from here). */
 @Composable
-private fun FreeBadge(modifier: Modifier = Modifier) {
+fun FreeBadge(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .background(FreeBadgeGreen, RoundedCornerShape(bottomEnd = 8.dp))

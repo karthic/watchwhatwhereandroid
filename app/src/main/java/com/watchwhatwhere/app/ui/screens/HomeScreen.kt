@@ -8,13 +8,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -182,6 +185,7 @@ fun HomeScreen(
     onTitleClick: (Long) -> Unit,
     onBrowseClick: (String) -> Unit,
     onSearchClick: () -> Unit,
+    onCommunityListsClick: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -266,7 +270,11 @@ fun HomeScreen(
                             }
                         }
                         item(key = "browse", contentType = "browse") {
-                            BrowseEntries(types = browseTypes, onBrowseClick = onBrowseClick)
+                            BrowseEntries(
+                                types = browseTypes,
+                                onBrowseClick = onBrowseClick,
+                                onCommunityListsClick = onCommunityListsClick
+                            )
                         }
                         items(
                             uiState.categories,
@@ -287,11 +295,16 @@ fun HomeScreen(
     }
 }
 
-/** One chip per list type (tagged [TestTags.HOME_BROWSE_PREFIX] + type key) that opens Browse. */
+/**
+ * One chip per list type (tagged [TestTags.HOME_BROWSE_PREFIX] + type key) that opens Browse,
+ * then “Community Lists” ([TestTags.HOME_EXPLORE_LISTS]), with an icon so it reads as a link to
+ * another page rather than a list type.
+ */
 @Composable
 private fun BrowseEntries(
     types: List<ContentType>,
-    onBrowseClick: (String) -> Unit
+    onBrowseClick: (String) -> Unit,
+    onCommunityListsClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -307,5 +320,17 @@ private fun BrowseEntries(
                 modifier = Modifier.testTag(TestTags.HOME_BROWSE_PREFIX + type.key)
             )
         }
+        AssistChip(
+            onClick = onCommunityListsClick,
+            label = { Text("Community Lists") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Public,
+                    contentDescription = null,
+                    modifier = Modifier.size(AssistChipDefaults.IconSize)
+                )
+            },
+            modifier = Modifier.testTag(TestTags.HOME_EXPLORE_LISTS)
+        )
     }
 }

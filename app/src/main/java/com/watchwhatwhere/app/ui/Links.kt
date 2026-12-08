@@ -28,6 +28,24 @@ object SiteLinks {
     /** Request Deletion: account deletion, or a title/artist removal request. */
     const val REQUEST_DELETION_PATH = "/delete"
     val requestDeletion: String = SITE_BASE_URL + "delete"
+    /** The website's own profile page (name, photo, watch and seen list privacy, emails). */
+    val profile: String = SITE_BASE_URL + "profile"
+}
+
+/**
+ * Share a link with the system share sheet (chooser title “Share link”, spec §1.10): [url] as
+ * the text, [subject] for apps that use one (email).
+ */
+fun Context.shareLink(url: String, subject: String) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, url)
+        .putExtra(Intent.EXTRA_SUBJECT, subject)
+    try {
+        startActivity(Intent.createChooser(send, "Share link"))
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(this, "No app on this phone can share that link.", Toast.LENGTH_SHORT).show()
+    }
 }
 
 /**
