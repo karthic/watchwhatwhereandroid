@@ -25,6 +25,8 @@ object TestTags {
     const val PROVIDER_ITEM = "provider_item"
     const val LOGIN_SCREEN = "login_screen"
     const val LOGIN_PROVIDER_PREFIX = "login_provider_" // + google|microsoft|facebook|discord
+    const val ROOMS_SCREEN = "rooms_screen"            // the Rooms tab
+    const val ROOM_CARD = "room_card"                  // each room in the Rooms list
     const val ERROR_RETRY = "error_retry"
     const val NOT_AVAILABLE = "not_available"           // hidden/removed or adult title/artist
 }

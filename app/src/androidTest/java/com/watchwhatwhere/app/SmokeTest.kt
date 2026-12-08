@@ -211,6 +211,23 @@ class SmokeTest {
         shot("11-sign-in")
     }
 
+    /**
+     * The Rooms tab loads its list (or says there are none). It never opens a room: that would
+     * put a guest into a live room (spec §1.11).
+     */
+    @Test
+    fun t5b_roomsTabShowsTheRooms() {
+        waitForHome()
+        clickTab("Rooms")
+        waitFor("the Rooms list") {
+            exists(TestTags.ROOMS_SCREEN) &&
+                (count(TestTags.ROOM_CARD) > 0 || textExists("No rooms yet") || exists(TestTags.ERROR_RETRY))
+        }
+        settle()
+        shot("11b-rooms")
+        assertFalse("The Rooms list shows an error", exists(TestTags.ERROR_RETRY))
+    }
+
     @Test
     fun t6_offlineShowsSavedTitle() {
         waitForHome()

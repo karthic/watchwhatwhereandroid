@@ -22,10 +22,12 @@ import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
@@ -104,6 +106,9 @@ import com.watchwhatwhere.app.ui.screens.TitleDetailScreen
 import com.watchwhatwhere.app.ui.screens.UnmatchedScreen
 import com.watchwhatwhere.app.ui.screens.WelcomeSheet
 import com.watchwhatwhere.app.ui.screens.WelcomeViewModel
+import com.watchwhatwhere.app.ui.screens.rooms.RoomScreen
+import com.watchwhatwhere.app.ui.screens.rooms.RoomViewModel
+import com.watchwhatwhere.app.ui.screens.rooms.RoomsScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -165,6 +170,12 @@ sealed class Screen(val route: String) {
      * any tab's stack.
      */
     object EditProfile : Screen("edit_profile")
+    /** Watch Rooms (spec F14.4): a bottom-bar tab, signed in or not (guests watch public rooms). */
+    object Rooms : Screen("rooms")
+    /** One watch room by its hash (spec F14.6); the bottom bar is hidden there. */
+    object Room : Screen("room/{${RoomViewModel.ARG_HASH}}") {
+        fun createRoute(hash: String) = "room/${Uri.encode(hash)}"
+    }
 }
 
 private data class Tab(
@@ -176,6 +187,7 @@ private data class Tab(
 
 private val HomeTab = Tab(Screen.Home.route, "Home", Icons.Outlined.Home, Icons.Filled.Home)
 private val ProvidersTab = Tab(Screen.Providers.route, "Providers", Icons.Outlined.Tv, Icons.Filled.Tv)
+private val RoomsTab = Tab(Screen.Rooms.route, "Rooms", Icons.Outlined.Groups, Icons.Filled.Groups)
 private val ListsTab = Tab(Screen.Lists.route, "Lists", Icons.AutoMirrored.Filled.PlaylistPlay, Icons.AutoMirrored.Filled.PlaylistPlay)
 private val AccountTab = Tab(Screen.Account.route, "Account", Icons.Outlined.AccountCircle, Icons.Filled.AccountCircle)
 private val SignInTab = Tab(Screen.Login.route, "Sign in", Icons.AutoMirrored.Filled.Login, Icons.AutoMirrored.Filled.Login)
@@ -355,7 +367,12 @@ fun NavHostController.navigateToEditProfile() {
 }
 
 /** Every bottom-bar destination (signed in or not). */
-private val TabRoutes = setOf(Screen.Home.route, Screen.Providers.route, Screen.Lists.route, Screen.Account.route, Screen.Login.route)
+private val TabRoutes = setOf(
+    Screen.Home.route, Screen.Providers.route, Screen.Rooms.route, Screen.Lists.route, Screen.Account.route, Screen.Login.route
+)
+
+/** What a room screen tells the Rooms list when it closes (“Room deleted.”), through the list's saved state. */
+private const val ROOMS_RESULT = "rooms_result"
 
 /** Tabs that exist only signed in: everything in them belongs to the account. */
 private val AccountTabRoutes = setOf(Screen.Lists.route, Screen.Account.route)
@@ -442,7 +459,9 @@ fun AppNavigation(
 
     val signedIn = authState is AuthState.Authenticated ||
         (authState is AuthState.Unknown && viewModel.signedInAtStart)
-    val tabs = if (signedIn) listOf(HomeTab, ProvidersTab, ListsTab, AccountTab) else listOf(HomeTab, ProvidersTab, SignInTab)
+    // Rooms is for guests too (public rooms): five tabs signed in, four signed out (spec §1.9).
+    val tabs = if (signedIn) listOf(HomeTab, ProvidersTab, RoomsTab, ListsTab, AccountTab)
+        else listOf(HomeTab, ProvidersTab, RoomsTab, SignInTab)
 
     // The tab the user is in: a tab's own screen, or, on a screen opened from a tab (a title,
     // Browse, Search...), the tab it was opened from, so the bar always shows where they are.
@@ -480,7 +499,8 @@ fun AppNavigation(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar {
+            // A room uses the whole screen (spec §1.9): no bottom bar there.
+            if (currentRoute != Screen.Room.route) NavigationBar {
                 tabs.forEach { tab ->
                     val selected = tab.route == activeTab
                     NavigationBarItem(
@@ -608,6 +628,35 @@ private fun AppNavHost(
 
         composable(Screen.Providers.route) {
             ProvidersScreen(onTitleClick = { navController.navigateToTitle(it) })
+        }
+
+        // Watch Rooms (spec F14): signed in or not. A room closes itself when its account ends.
+        composable(Screen.Rooms.route) { entry ->
+            val result by entry.savedStateHandle.getStateFlow<String?>(ROOMS_RESULT, null).collectAsStateWithLifecycle()
+            RoomsScreen(
+                onOpenRoom = { hash ->
+                    navController.navigate(Screen.Room.createRoute(hash)) { launchSingleTop = true }
+                },
+                onSignIn = { navController.navigate(Screen.LoginAndReturn.route) { launchSingleTop = true } },
+                result = result,
+                onResultShown = { entry.savedStateHandle[ROOMS_RESULT] = null }
+            )
+        }
+
+        composable(
+            route = Screen.Room.route,
+            arguments = listOf(navArgument(RoomViewModel.ARG_HASH) { type = NavType.StringType })
+        ) { entry ->
+            RoomScreen(
+                onBack = { navController.closeIfShown(entry) },
+                onClose = { message ->
+                    if (navController.currentBackStackEntry?.id == entry.id) {
+                        if (message != null) navController.previousBackStackEntry?.savedStateHandle?.set(ROOMS_RESULT, message)
+                        navController.popBackStack()
+                    }
+                },
+                onSignIn = { navController.navigate(Screen.LoginAndReturn.route) { launchSingleTop = true } }
+            )
         }
 
         // Signed-in-only tabs. While the session check is out (startup, or a restore after the

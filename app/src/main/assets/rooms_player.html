@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #player { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+(function () {
+  'use strict';
+  var player = null, ready = false, pending = null, events = [];
+  function push(e) { e.at = Date.now(); events.push(e); if (events.length > 100) events.shift(); }
+  function safe(f) { try { return f(); } catch (err) { return null; } }
+  function applyPending() {
+    if (!ready || !pending) return;
+    var p = pending; pending = null;
+    var args = { videoId: p.id, startSeconds: p.start };
+    if (p.play) { player.loadVideoById(args); } else { player.cueVideoById(args); }
+  }
+  window.ww = {
+    load: function (id, start, play) {
+      if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(id)) { return false; }
+      pending = { id: id, start: Math.max(0, Math.floor(Number(start) || 0)), play: !!play };
+      applyPending();
+      return true;
+    },
+    play: function () { if (ready) { safe(function () { player.playVideo(); }); } },
+    pause: function () { if (ready) { safe(function () { player.pauseVideo(); }); } },
+    seek: function (t) { if (ready) { safe(function () { player.seekTo(Math.max(0, Number(t) || 0), true); }); } },
+    stop: function () { pending = null; if (ready) { safe(function () { player.stopVideo(); }); } },
+    poll: function () {
+      var out = { ready: ready, events: events.splice(0, events.length) };
+      if (ready) {
+        out.state = safe(function () { return player.getPlayerState(); });
+        out.time = safe(function () { return player.getCurrentTime(); }) || 0;
+        out.duration = safe(function () { return player.getDuration(); }) || 0;
+        var d = safe(function () { return player.getVideoData(); });
+        out.videoId = d && d.video_id ? d.video_id : null;
+        out.title = d && d.title ? d.title : null;
+      }
+      return JSON.stringify(out);
+    }
+  };
+  window.onYouTubeIframeAPIReady = function () {
+    player = new YT.Player('player', {
+      width: '100%',
+      height: '100%',
+      host: 'https://www.youtube.com',
+      playerVars: { autoplay: 0, controls: 1, rel: 0, iv_load_policy: 3, fs: 0, playsinline: 1, origin: 'https://watchwhatwhere.com' },
+      events: {
+        onReady: function () { ready = true; push({ type: 'ready' }); applyPending(); },
+        onStateChange: function (e) {
+          push({ type: 'state', state: e.data, time: safe(function () { return player.getCurrentTime(); }) || 0 });
+        },
+        onError: function (e) { push({ type: 'error', code: e.data }); }
+      }
+    });
+  };
+  var s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  s.async = true;
+  s.onerror = function () { push({ type: 'apierror' }); };
+  document.head.appendChild(s);
+})();
+</script>
+</body>
+</html>
