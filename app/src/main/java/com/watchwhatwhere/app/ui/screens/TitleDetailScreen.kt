@@ -116,6 +116,7 @@ import com.watchwhatwhere.app.ui.components.ErrorScreen
 import com.watchwhatwhere.app.ui.components.FreeBadge
 import com.watchwhatwhere.app.ui.components.StreamingLogo
 import com.watchwhatwhere.app.ui.components.TitleCarousel
+import com.watchwhatwhere.app.ui.components.openWatchUrl
 import com.watchwhatwhere.app.ui.components.savedAgo
 import com.watchwhatwhere.app.ui.openExternal
 import com.watchwhatwhere.app.ui.openWebPage
@@ -1068,6 +1069,15 @@ private fun TitleDetailContent(
     val episodeTiles = remember(episodeWatch, prefs) {
         episodeWatch?.let { EpisodeWatch.ordered(it.tiles, prefs) }.orEmpty()
     }
+    // The tile whose episode sheet is open. Kept here, outside the list: a list item exists only
+    // while it is on screen, so a sheet kept by the section would close when a rotation leaves it
+    // off screen, and open again by itself when it scrolls back (spec §1.7).
+    var openEpisodeTile by rememberSaveable { mutableStateOf<String?>(null) }
+    val episodeSheetTile = EpisodeWatch.tileOf(episodeTiles, openEpisodeTile)
+    LaunchedEffect(openEpisodeTile, episodeSheetTile) {
+        // That tile is gone (the page was refreshed): the sheet stays closed.
+        if (openEpisodeTile != null && episodeSheetTile == null) openEpisodeTile = null
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1172,6 +1182,7 @@ private fun TitleDetailContent(
                         model = episodeWatch,
                         tiles = episodeTiles,
                         prefs = prefs,
+                        onTileClick = { openEpisodeTile = it.key },
                         modifier = Modifier.detailWidth()
                     )
                 }
@@ -1286,6 +1297,14 @@ private fun TitleDetailContent(
         }
 
         DetailTopBar(title = detail.nama, showTitle = scrolled, onBack = onBackClick)
+    }
+
+    episodeSheetTile?.let { tile ->
+        EpisodeLinksSheet(
+            tile = tile,
+            onOpen = { row -> openWatchUrl(context, row.watchUrl) },
+            onDismiss = { openEpisodeTile = null }
+        )
     }
 
     editor?.let { state ->

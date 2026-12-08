@@ -201,6 +201,14 @@ object EpisodeWatch {
     }
 
     /**
+     * The tile whose episode sheet is open ([key], [EpisodeWatchTile.key]) among [tiles], or null
+     * when none is open or that tile is gone (e.g. the page was refreshed): the sheet then closes
+     * and its key is dropped, so it can't open again by itself later.
+     */
+    fun tileOf(tiles: List<EpisodeWatchTile>, key: String?): EpisodeWatchTile? =
+        key?.let { open -> tiles.firstOrNull { it.key == open } }
+
+    /**
      * The site's click link for an episode on a service (spec F6.3):
      * https://watchwhatwhere.com/watch/ + Base64 of {"id":<episode id>,"wid":<watch id>}, the
      * same encoding as [WatchUrl.clickUrl]. The site counts the click and sends the browser on.

@@ -259,6 +259,22 @@ class EpisodeWatchTest {
         )
     }
 
+    @Test
+    fun theOpenSheetFollowsItsTileAndClosesWhenItIsGone() {
+        val tiles = modelOf(trueJustice)!!.tiles
+        val plex = tiles.first { it.source == "plexfree" }
+        val prime = tiles.first { it.source == "appletvPrimeVideo" }
+        assertEquals(prime, EpisodeWatch.tileOf(tiles, prime.key))
+        // In the user's order too (the key, not the place, says which sheet is open).
+        assertEquals(prime, EpisodeWatch.tileOf(EpisodeWatch.ordered(tiles, mapOf("appletvPrimeVideo" to "prio")), prime.key))
+        assertNull(EpisodeWatch.tileOf(tiles, null))
+        // The same service at another cost is another tile.
+        assertNull(EpisodeWatch.tileOf(tiles, plex.copy(viewcost = "ads").key))
+        // Gone after the page was refreshed: no sheet.
+        assertNull(EpisodeWatch.tileOf(listOf(plex), prime.key))
+        assertNull(EpisodeWatch.tileOf(emptyList(), plex.key))
+    }
+
     // ── Links, badges, texts ──────────────────────────────────────────────
 
     @Test

@@ -30,10 +30,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -64,19 +60,20 @@ private const val HIDDEN_ALPHA = 0.35f
  * “Watch episodes” on a series page (spec F6.4): the services that have links to single
  * episodes, in the user's order ([tiles]; hidden services dimmed). With one episode: a line
  * naming it and one chip per service, each opening the episode there. With more: a row of
- * service tiles, each opening a sheet that lists its episodes. Every link goes through the
- * site's /watch/ redirect to the service's app or website.
+ * service tiles; a tap ([onTileClick]) opens the sheet that lists its episodes
+ * ([EpisodeLinksSheet]), which the page keeps outside its list so it doesn't depend on this
+ * section being on screen. Every link goes through the site's /watch/ redirect to the
+ * service's app or website.
  */
 @Composable
 internal fun EpisodeWatchSection(
     model: EpisodeWatchModel,
     tiles: List<EpisodeWatchTile>,
     prefs: Map<String, String>,
+    onTileClick: (EpisodeWatchTile) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    // The tile whose sheet is open (survives rotation).
-    var openTile by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(modifier.padding(vertical = 8.dp)) {
         Text(
@@ -103,20 +100,11 @@ internal fun EpisodeWatchSection(
                     EpisodeServiceTile(
                         tile = tile,
                         hidden = prefs[tile.source] == "hide",
-                        onClick = { openTile = tile.key }
+                        onClick = { onTileClick(tile) }
                     )
                 }
             }
         }
-    }
-
-    val sheetTile = openTile?.let { key -> tiles.firstOrNull { it.key == key } }
-    if (sheetTile != null) {
-        EpisodeLinksSheet(
-            tile = sheetTile,
-            onOpen = { row -> openWatchUrl(context, row.watchUrl) },
-            onDismiss = { openTile = null }
-        )
     }
 }
 
@@ -243,7 +231,7 @@ private fun EpisodeServiceTile(tile: EpisodeWatchTile, hidden: Boolean, onClick:
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EpisodeLinksSheet(
+internal fun EpisodeLinksSheet(
     tile: EpisodeWatchTile,
     onOpen: (EpisodeWatchRow) -> Unit,
     onDismiss: () -> Unit
