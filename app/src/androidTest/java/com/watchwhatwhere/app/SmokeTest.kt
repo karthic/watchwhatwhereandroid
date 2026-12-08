@@ -27,6 +27,7 @@ import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.watchwhatwhere.app.ui.TestTags
 import org.junit.After
+import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -217,6 +218,7 @@ class SmokeTest {
      */
     @Test
     fun t5b_roomsTabShowsTheRooms() {
+        assumeTrue("Watch Rooms is hidden (Features.watchRooms)", Features.watchRooms)
         waitForHome()
         clickTab("Rooms")
         waitFor("the Rooms list") {

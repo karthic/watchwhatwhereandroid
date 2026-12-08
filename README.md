@@ -69,7 +69,11 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 - **Community Lists & Public Profiles** — Browse the lists members made public (from Home or the Lists tab), open any list page with what its owner liked, watches, has seen or reviewed, see a member's public profile with their public watch list, seen list and shared lists, and copy a list's titles into one of your own. Your own public profile is a tap away in Account. Nothing of other people's is stored on the phone, and adult titles are never shown.
 - **Stays in Sync** — Changes made on one screen show on the others, and the lists keep their place when they reload.
 
-### 🎬 Watch Rooms
+### 🎬 Watch Rooms (built, hidden for now)
+> Switched off in [`Features.kt`](app/src/main/java/com/watchwhatwhere/app/Features.kt) until it has been tried on a
+> real phone: it is the only part of the app that plays YouTube inside the app (trailers open in YouTube). Switched
+> off, the app has no Rooms tab and About & Legal has no YouTube section. What follows is what it does when switched on.
+
 - **Rooms Tab** — Watch YouTube videos together with synced playback, a shared queue and live chat, like the website's Watch Rooms. The list shows your favorite rooms, the rooms you own, moderate or host, and the public rooms, with how many people are in each right now. Join a room from its card or from a pasted room link or code.
 - **Guests Welcome** — Signed out, you can watch any public room; signing in from the room (to chat or for a private room) brings you back into it.
 - **Create & Run a Room** — Create public or password-protected private rooms and choose who controls playback (anyone, anyone can host, or approved hosts only). Owners change the settings or delete the room; owners and moderators make someone the active host, approve hosts, add moderators, mute, kick and ban, with a Members panel that pages through everyone who ever joined.
@@ -101,8 +105,8 @@ Browse thousands of movies, TV shows, and mini-series — then instantly see whi
 | **Sign-In Without SDKs** | Google uses Android's Credential Manager. Microsoft, Facebook and Discord sign in on watchwhatwhere.com in a secure browser tab (Auth Tab / Custom Tab), never in an embedded WebView, so the app never sees your password. The site hands the session to the app with a one-time ticket that only works together with a secret verifier the app keeps (the PKCE idea, RFC 7636). |
 | **Session** | The app holds the same session cookie as the website, in app-private, no-backup storage. It is never backed up or copied to another device, and signing out ends it on the server too. |
 | **CSRF Protection** | Every POST to the site carries the site's double-submit CSRF token. |
-| **Watch Rooms** | The room socket goes only to `wss://watchwhatwhere.com/websocket`. It is opened without cookies and authenticated with a one-time token from the signed-in session (or a guest token). Room chat is plain text; links in it are not clickable. |
-| **Rooms player** | A WebView that loads only the YouTube IFrame player page bundled with the app (`assets/rooms_player.html`). It never gets the site's session (its cookie store is cleared once, before the first player), cannot navigate elsewhere (YouTube's own links open outside the app), and has no JavaScript bridge into the app: the app only runs scripts in it. |
+| **Watch Rooms** (hidden) | The room socket goes only to `wss://watchwhatwhere.com/websocket`. It is opened without cookies and authenticated with a one-time token from the signed-in session (or a guest token). Room chat is plain text; links in it are not clickable. |
+| **Rooms player** (hidden) | A WebView that loads only the YouTube IFrame player page bundled with the app (`assets/rooms_player.html`). It never gets the site's session (its cookie store is cleared once, before the first player), cannot navigate elsewhere (YouTube's own links open outside the app), and has no JavaScript bridge into the app: the app only runs scripts in it. |
 | **No Logging of Secrets** | HTTP logging exists only in debug builds; release builds strip debug logging with R8. |
 | **R8** | Release builds are minified and shrunk. |
 | **Minimal Permissions** | The app asks for `INTERNET` and `ACCESS_NETWORK_STATE`. The merged manifest also lists `USE_BIOMETRIC` and `USE_FINGERPRINT`: normal permissions (granted at install, no prompt) declared by AndroidX Credential Manager, the library behind Google sign-in. The app's own code never uses biometrics. The profile photo comes from the system photo picker, which needs no storage permission. It also lists `com.watchwhatwhere.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (`com.watchwhatwhere.app.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` in debug builds): androidx.core's own permission (protection level signature, so no other app can hold it), which keeps broadcast receivers registered at runtime private to the app on older Android versions. No prompt either. |
@@ -158,8 +162,8 @@ The app follows **MVVM**: ViewModels expose UI state as flows to Compose. Public
 
 ### Builds from GitHub Actions
 Every push to `main` runs [`.github/workflows/android.yml`](.github/workflows/android.yml), which builds, runs the unit
-tests, lint, a 16 KB page-size check and an emulator smoke test against the live site (it opens the Rooms tab but never a
-room: that would put a guest into a live room), and produces:
+tests, lint, a 16 KB page-size check and an emulator smoke test against the live site (its Rooms check, which opens the Rooms tab
+but never a room, is skipped while Rooms is hidden), and produces:
 
 - **Debug APK** (`watchwhatwhere-<version>-debug.apk`): installs next to the Play Store app as *WatchWhatWhere Debug*.
   The newest one is always on the [`debug-latest`](https://github.com/karthic/watchwhatwhereandroid/releases/tag/debug-latest)

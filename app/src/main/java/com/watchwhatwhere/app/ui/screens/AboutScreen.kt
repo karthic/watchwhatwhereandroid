@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import com.watchwhatwhere.app.BuildConfig
+import com.watchwhatwhere.app.Features
 import com.watchwhatwhere.app.R
 import com.watchwhatwhere.app.data.repository.MobileConfigRepository
 import com.watchwhatwhere.app.di.SITE_BASE_URL
@@ -142,10 +143,13 @@ fun AboutScreen(
                 TmdbAttribution(onClick = { open(AboutLinks.TMDB) })
                 AboutText("Movie and TV details and images include data from TMDB. Watch links lead to each streaming service's own site or app.")
 
-                AboutSectionHeading("YouTube")
-                AboutText("Watch Rooms play videos with YouTube API Services. By using YouTube features in this app you agree to the YouTube Terms of Service.")
-                AboutLinkRow(Icons.Outlined.PlayCircle, "YouTube Terms of Service") { open(AboutLinks.YOUTUBE_TERMS) }
-                AboutLinkRow(Icons.Outlined.Shield, "Google Privacy Policy") { open(AboutLinks.GOOGLE_PRIVACY) }
+                // Only Watch Rooms uses YouTube API Services, so the notice shows only while Rooms does.
+                if (Features.watchRooms) {
+                    AboutSectionHeading("YouTube")
+                    AboutText("Watch Rooms play videos with YouTube API Services. By using YouTube features in this app you agree to the YouTube Terms of Service.")
+                    AboutLinkRow(Icons.Outlined.PlayCircle, "YouTube Terms of Service") { open(AboutLinks.YOUTUBE_TERMS) }
+                    AboutLinkRow(Icons.Outlined.Shield, "Google Privacy Policy") { open(AboutLinks.GOOGLE_PRIVACY) }
+                }
 
                 AboutSectionHeading("Legal & Support")
                 AboutLinkRow(Icons.Outlined.Policy, "Privacy Policy") { open(viewModel.privacyUrl) }

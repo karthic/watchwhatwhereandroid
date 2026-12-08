@@ -72,6 +72,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.watchwhatwhere.app.BuildConfig
+import com.watchwhatwhere.app.Features
 import com.watchwhatwhere.app.data.model.AuthState
 import com.watchwhatwhere.app.data.model.PublicUserListType
 import com.watchwhatwhere.app.data.net.ConnectivityObserver
@@ -459,9 +460,11 @@ fun AppNavigation(
 
     val signedIn = authState is AuthState.Authenticated ||
         (authState is AuthState.Unknown && viewModel.signedInAtStart)
-    // Rooms is for guests too (public rooms): five tabs signed in, four signed out (spec §1.9).
-    val tabs = if (signedIn) listOf(HomeTab, ProvidersTab, RoomsTab, ListsTab, AccountTab)
-        else listOf(HomeTab, ProvidersTab, RoomsTab, SignInTab)
+    // Rooms is for guests too (public rooms): five tabs signed in, four signed out (spec §1.9),
+    // while it is switched on (Features.watchRooms); hidden, it has no tab.
+    val roomsTab = RoomsTab.takeIf { Features.watchRooms }
+    val tabs = if (signedIn) listOfNotNull(HomeTab, ProvidersTab, roomsTab, ListsTab, AccountTab)
+        else listOfNotNull(HomeTab, ProvidersTab, roomsTab, SignInTab)
 
     // The tab the user is in: a tab's own screen, or, on a screen opened from a tab (a title,
     // Browse, Search...), the tab it was opened from, so the bar always shows where they are.
@@ -630,33 +633,37 @@ private fun AppNavHost(
             ProvidersScreen(onTitleClick = { navController.navigateToTitle(it) })
         }
 
-        // Watch Rooms (spec F14): signed in or not. A room closes itself when its account ends.
-        composable(Screen.Rooms.route) { entry ->
-            val result by entry.savedStateHandle.getStateFlow<String?>(ROOMS_RESULT, null).collectAsStateWithLifecycle()
-            RoomsScreen(
-                onOpenRoom = { hash ->
-                    navController.navigate(Screen.Room.createRoute(hash)) { launchSingleTop = true }
-                },
-                onSignIn = { navController.navigate(Screen.LoginAndReturn.route) { launchSingleTop = true } },
-                result = result,
-                onResultShown = { entry.savedStateHandle[ROOMS_RESULT] = null }
-            )
-        }
+        // Hidden for now (Features.watchRooms): switched off, there is no Rooms tab and these
+        // routes are not in the graph.
+        if (Features.watchRooms) {
+            // Watch Rooms (spec F14): signed in or not. A room closes itself when its account ends.
+            composable(Screen.Rooms.route) { entry ->
+                val result by entry.savedStateHandle.getStateFlow<String?>(ROOMS_RESULT, null).collectAsStateWithLifecycle()
+                RoomsScreen(
+                    onOpenRoom = { hash ->
+                        navController.navigate(Screen.Room.createRoute(hash)) { launchSingleTop = true }
+                    },
+                    onSignIn = { navController.navigate(Screen.LoginAndReturn.route) { launchSingleTop = true } },
+                    result = result,
+                    onResultShown = { entry.savedStateHandle[ROOMS_RESULT] = null }
+                )
+            }
 
-        composable(
-            route = Screen.Room.route,
-            arguments = listOf(navArgument(RoomViewModel.ARG_HASH) { type = NavType.StringType })
-        ) { entry ->
-            RoomScreen(
-                onBack = { navController.closeIfShown(entry) },
-                onClose = { message ->
-                    if (navController.currentBackStackEntry?.id == entry.id) {
-                        if (message != null) navController.previousBackStackEntry?.savedStateHandle?.set(ROOMS_RESULT, message)
-                        navController.popBackStack()
-                    }
-                },
-                onSignIn = { navController.navigate(Screen.LoginAndReturn.route) { launchSingleTop = true } }
-            )
+            composable(
+                route = Screen.Room.route,
+                arguments = listOf(navArgument(RoomViewModel.ARG_HASH) { type = NavType.StringType })
+            ) { entry ->
+                RoomScreen(
+                    onBack = { navController.closeIfShown(entry) },
+                    onClose = { message ->
+                        if (navController.currentBackStackEntry?.id == entry.id) {
+                            if (message != null) navController.previousBackStackEntry?.savedStateHandle?.set(ROOMS_RESULT, message)
+                            navController.popBackStack()
+                        }
+                    },
+                    onSignIn = { navController.navigate(Screen.LoginAndReturn.route) { launchSingleTop = true } }
+                )
+            }
         }
 
         // Signed-in-only tabs. While the session check is out (startup, or a restore after the
