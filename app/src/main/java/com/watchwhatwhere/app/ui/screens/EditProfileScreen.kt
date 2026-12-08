@@ -248,14 +248,21 @@ class EditProfileViewModel @Inject constructor(
 
     fun setEmailOptIn(optIn: Boolean) = edit { it.copy(emailOptIn = optIn) }
 
-    /** A photo from the picker: made ready off the main thread, sent with the next Save. */
-    fun pickPhoto(uri: Uri) {
-        val state = _state.value
-        if (_closed.value || !state.ready || state.saving) return
+    /**
+     * A photo from the picker: made ready off the main thread, sent with the next Save. Taken
+     * also while the profile is still loading: when the system closed the app while the picker
+     * was open, its answer arrives as the screen comes back, before the profile has loaded
+     * again, and the loaded form keeps the photo (or why it can't be used, [showLoaded]).
+     */
+    fun pickPhoto(uri: Uri) = takePhoto { photoReader.read(uri) }
+
+    /** [pickPhoto] with the photo [read] makes ready (null: it can't be used). */
+    internal fun takePhoto(read: suspend () -> PickedPhoto?) {
+        if (_closed.value || _state.value.saving) return
         photoJob?.cancel()
         _state.update { it.copy(readingPhoto = true, photoError = null) }
         photoJob = viewModelScope.launch {
-            val photo = photoReader.read(uri)
+            val photo = read()
             if (_closed.value) return@launch
             _state.update {
                 if (photo != null) it.copy(readingPhoto = false, photo = photo)
@@ -301,7 +308,10 @@ class EditProfileViewModel @Inject constructor(
         _message.compareAndSet(message, null)
     }
 
-    /** The form as [settings] fill it (a restored draft wins when [keepDraft]). */
+    /**
+     * The form as [settings] fill it. With [keepDraft], a restored draft wins, and a photo picked
+     * meanwhile (or why it can't be used) stays.
+     */
     private fun showLoaded(settings: ProfileSettings, keepDraft: Boolean) {
         val saved = settings.form(fallbackName = signedInUser()?.name.orEmpty())
         _state.update {
